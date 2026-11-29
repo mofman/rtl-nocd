@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+rtl-nocd-backups/
+build/
+dist/
+.pytest_cache/
+# Reports and backups can hold a dongle's MAC (with --keep-mac); keep them local.
+report*.json
+rtl-nocd-*.json
+.DS_Store
