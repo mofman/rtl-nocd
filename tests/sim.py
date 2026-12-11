@@ -16,8 +16,14 @@ class FakeChip:
     def read8(self, a):
         return self.regs[a]
 
+    def read16(self, a):
+        return struct.unpack_from("<H", self.regs, a)[0]
+
     def read32(self, a):
         return struct.unpack_from("<I", self.regs, a)[0]
+
+    def write16(self, a, v):
+        struct.pack_into("<H", self.regs, a, v & 0xFFFF)
 
     def write8(self, a, v):
         if a == 0x0037 and not self.ldo_works:

@@ -10,7 +10,7 @@ later entry overrides an earlier one. The first 0xFF header marks the end.
 import time
 from dataclasses import dataclass, field
 
-from .chips import Chip
+from .chips import AX, Chip
 
 # Registers (halmac_reg2.h / halmac_bit2.h)
 REG_EFUSE_CTRL = 0x0030          # bit 31 EF_FLAG, bits 8-17 address, bits 0-7 data
@@ -128,7 +128,9 @@ def late_entries(dec: "Decoded") -> dict:
 
 
 def decode(phys: bytes, chip: Chip) -> Decoded:
-    """Decode the physical map as eeprom_parser_88xx does."""
+    """Decode the physical map as eeprom_parser_88xx does (or rtw89, for Wi-Fi 6 chips)."""
+    if chip.family == AX:
+        return decode_ax(phys, chip)
     logical = bytearray([0xFF]) * chip.logical_size
     entries = []
     i = 0
@@ -165,6 +167,35 @@ def decode(phys: bytes, chip: Chip) -> Decoded:
                 return Decoded(entries, start, logical, False, f"entry at 0x{start:03X} names block 0x{addr:03X}")
             if i + 1 >= len(phys):
                 return Decoded(entries, start, logical, False, f"entry at 0x{start:03X} is cut off")
+            b0, b1 = phys[i], phys[i + 1]
+            logical[addr], logical[addr + 1] = b0, b1
+            e.words.append((addr, i, b0, b1))
+            i += 2
+        entries.append(e)
+
+
+def decode_ax(phys: bytes, chip: Chip) -> Decoded:
+    """rtw89 rtw89_dump_logical_efuse_map: entries start after chip.phys_start security bytes; each has a 2-byte
+    header, block = (h1 & 0x0F) << 4 | h2 >> 4, word mask = h2 & 0x0F; a header with either byte 0xFF ends it."""
+    logical = bytearray([0xFF]) * chip.logical_size
+    entries = []
+    i = chip.phys_start
+    limit = chip.usable_end
+    while True:
+        if i + 1 >= min(len(phys), limit):
+            return Decoded(entries, i, logical, False, "ran off the end of the physical map")
+        h1, h2 = phys[i], phys[i + 1]
+        if h1 == 0xFF or h2 == 0xFF:
+            return Decoded(entries, i, logical, True)
+        start = i
+        e = Entry(len(entries) + 1, start, bytes([h1, h2]), ((h1 & 0x0F) << 4) | (h2 >> 4), h2 & 0x0F)
+        i += 2
+        for w in range(4):
+            if (e.word_en >> w) & 1:
+                continue
+            addr = e.block * 8 + w * 2
+            if i + 1 > limit - 1 or addr + 1 >= chip.logical_size:
+                return Decoded(entries, start, logical, False, f"entry at 0x{start:03X} is out of range")
             b0, b1 = phys[i], phys[i + 1]
             logical[addr], logical[addr + 1] = b0, b1
             e.words.append((addr, i, b0, b1))

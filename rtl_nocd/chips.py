@@ -1,30 +1,46 @@
 """Chips the tool knows, and what it knows about each.
 
-Only chips listed in CHIPS can be written. The chip is identified by the low byte of register 0x00FC
-(REG_SYS_CFG2), which halmac reads as the hardware chip ID.
+Only chips with writable=True can be written (today: the RTL8821C). The others can be read and checked.
+
+How a chip is identified (see cli.identify):
+  * halmac-era chips (RTL8821C, RTL8192F): the low byte of register 0x00FC (REG_SYS_CFG2).
+  * rtw89 Wi-Fi 6 chips and the RTL8710B: by USB product ID in Wi-Fi mode (as the Linux drivers do), or with
+    --chip. In virtual-CD mode every dongle shows 0bda:1a2b, so these need an eject first or --chip.
 """
 from dataclasses import dataclass, field
 
 REG_SYS_CFG2 = 0x00FC
 
-# halmac hardware chip IDs, for naming only (halmac_type.h). Only 0x09 is supported.
+# halmac hardware chip IDs read from 0x00FC (halmac_type.h). 0x0D was read from an RTL8192FU (Comfast CF-826F).
 CHIP_NAMES = {
     0x09: "RTL8821C (RTL8821CU / RTL8811CU)",
     0x0A: "RTL8822B",
+    0x0D: "RTL8192F",
     0x13: "RTL8822C",
 }
+
+HALMAC = "halmac"      # 1-byte headers (2 for blocks >= 16); eFuse controller at 0x0030, bit 31 = done
+AX = "ax"              # rtw89: 4 security bytes, then 2-byte headers; 0x0030 bits 16-26 address, bit 29 ready
+R8710B = "8710b"       # rtl8xxxu 8710B: halmac-style headers, read through indirect registers
 
 
 @dataclass(frozen=True)
 class Chip:
+    key: str
     name: str
+    family: str
     efuse_size: int      # physical eFuse bytes (Wi-Fi bank)
     protect_size: int    # reserved tail; entries must end before efuse_size - protect_size - 1
     logical_size: int    # logical map ("EEPROM") bytes
-    mp_mask: bytes       # Realtek's MP mask: 1 byte per 16 logical bytes, high nibble = first 8 bytes
+    mac_offset: int      # logical offset of the MAC address (redacted in reports)
+    mp_mask: bytes = b""  # Realtek's MP mask: 1 byte per 16 logical bytes, high nibble = first 8 bytes
     # Late-patch signature seen on driver-free (virtual CD) dongles: logical address -> bits the dongle maker
     # added after factory programming. Clearing them turned the CD off on a W69/YH-3 RTL8821CU dongle.
     cd_signature: dict = field(default_factory=dict)
+    writable: bool = False
+    phys_start: int = 0  # first physical byte holding entries (rtw89: sec_ctrl_efuse_size)
+    reg_id: int = -1     # value of 0x00FC low byte, for halmac-era chips
+    leads: tuple = ()    # what is suspected (not known) about this chip's CD switch; shown by `check`
 
     @property
     def usable_end(self) -> int:
@@ -32,6 +48,8 @@ class Chip:
 
     def word_writable(self, addr: int) -> bool:
         """Is the 2-byte logical word at addr writable under the MP mask?"""
+        if not self.mp_mask:
+            return False
         row = self.mp_mask[addr >> 4]
         nib = (row >> 4) if (addr & 0x8) == 0 else (row & 0x0F)
         return bool((nib >> ((addr & 0x7) >> 1)) & 1)
@@ -44,20 +62,75 @@ _MASK_8821C_USB = bytes([
 ])
 
 RTL8821C = Chip(
-    name=CHIP_NAMES[0x09],
-    efuse_size=512,
-    protect_size=96,
-    logical_size=512,
+    key="8821c", name=CHIP_NAMES[0x09], family=HALMAC,
+    efuse_size=512, protect_size=96, logical_size=512, mac_offset=0x107,
     mp_mask=_MASK_8821C_USB,
     cd_signature={0x006: 0x10, 0x008: 0x01, 0x00C: 0x02},
+    writable=True, reg_id=0x09,
 )
 
-CHIPS = {0x09: RTL8821C}
+# Read only. protect_size is not known for this chip (0 = whole bank shown as usable).
+RTL8192F = Chip(
+    key="8192f", name="RTL8192F (RTL8192FU)", family=HALMAC,
+    efuse_size=512, protect_size=0, logical_size=512, mac_offset=0x107, reg_id=0x0D,
+    leads=("Comfast CF-826F: late patch 0x00C 10 -> 12 (bit 0x02), the same bit as the RTL8821C's 0x00C",),
+)
 
-# Logical offsets (8821C USB)
-MAC_OFFSET = 0x107
+_AX_LEADS = (
+    "every CD dongle seen rewrote the byte after the MAC last: 0x48F (0x471 on 8852A) FE -> F8/FA/81, "
+    "bit 0x04 cleared; the one no-CD dongle kept FE",
+    "also differing (one no-CD sample only): 0x005 bit 0x01, 0x01C bit 0x40, 0x042 bit 0x08, "
+    "0x070 bit 0x02, 0x0F5 bit 0x04",
+)
+
+
+def _ax(key, name, logical_size, mac_offset):
+    # rtw89 chip_info: sec_ctrl_efuse_size 4, physical_efuse_size 1216; the parser stops 4 bytes before the end
+    return Chip(key=key, name=name, family=AX, efuse_size=1216, protect_size=4, logical_size=logical_size,
+                mac_offset=mac_offset, phys_start=4, leads=_AX_LEADS)
+
+
+RTL8852A = _ax("8852a", "RTL8852A (RTL8852AU / RTL8832AU)", 1536, 0x438)
+RTL8852B = _ax("8852b", "RTL8852B (RTL8852BU / RTL8832BU)", 2048, 0x488)
+RTL8852C = _ax("8852c", "RTL8852C (RTL8852CU / RTL8832CU)", 2048, 0x488)
+RTL8851B = _ax("8851b", "RTL8851B (RTL8851BU / RTL8831BU)", 2048, 0x488)
+
+# rtl8xxxu struct rtl8710bu_efuse: rtl_id 0x8195, MAC at 0x11A, VID/PID at 0x1C0
+RTL8710B = Chip(
+    key="8710b", name="RTL8710B (RTL8188GU / RTL8710BU)", family=R8710B,
+    efuse_size=512, protect_size=0, logical_size=512, mac_offset=0x11A,
+    leads=("no late patch seen; a dump of a no-CD dongle is needed to compare the reserved bytes",),
+)
+
+CHIPS = {c.key: c for c in (RTL8821C, RTL8192F, RTL8852A, RTL8852B, RTL8852C, RTL8851B, RTL8710B)}
+BY_REG_ID = {c.reg_id: c for c in CHIPS.values() if c.reg_id >= 0}
+
+# USB product IDs (vendor 0bda) in Wi-Fi mode, from the Linux drivers' device tables, for chips that cannot be
+# identified by register.
+PID_CHIP = {
+    **{p: "8852a" for p in (0x8832, 0x885A, 0x885C)},
+    **{p: "8852b" for p in (0xB832, 0xB83A, 0xB852, 0xB85A, 0xA85B)},
+    **{p: "8852c" for p in (0xC832, 0xC85A, 0xC85D)},
+    **{p: "8851b" for p in (0xB831, 0xB851)},
+    0xB711: "8710b",
+}
+
+# Logical offsets (8821C USB); kept for the 8821C code paths and tests.
+MAC_OFFSET = RTL8821C.mac_offset
 MAC_LEN = 6
 
 
 def chip_name(chip_id: int) -> str:
     return CHIP_NAMES.get(chip_id, f"unknown chip ID 0x{chip_id:02X}")
+
+
+def resolve(x):
+    """A Chip from a Chip, a key ('8852b'), or a 0x00FC register ID. None if unknown."""
+    if isinstance(x, Chip):
+        return x
+    if isinstance(x, str):
+        k = x.lower()
+        return CHIPS.get(k[3:] if k.startswith("rtl") else k)
+    if isinstance(x, int):
+        return BY_REG_ID.get(x)
+    return None

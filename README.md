@@ -226,6 +226,26 @@ write. Finally the whole map is re-read and compared.
 See [Verified dongles](#verified-dongles) for what to send. Reports from **dongles that do not show a CD** are just as useful: comparing
 them would show which of the three bits is the real switch.
 
+### Other chips: read only
+
+`list`, `check` and `dump` also read these chips. `fix` and `undo` refuse them: nobody knows yet which bits to change.
+To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns one suspected byte. It is
+**EXPERIMENTAL and permanent**: read [docs/community-dumps.md](docs/community-dumps.md#experiments-rtl-nocd-experiment-permanent-may-brick) first.
+
+| Chip | Sold as | Identified by |
+|---|---|---|
+| RTL8192F | RTL8192FU | register 0x00FC (0x0D) |
+| RTL8852A / B / C, RTL8851B (Wi-Fi 6) | RTL8832AU / BU / CU, RTL8852BU, RTL8851BU | USB ID in Wi-Fi mode, or `--chip` |
+| RTL8710B | RTL8188GU / RTL8710BU (`0bda:b711`) | USB ID in Wi-Fi mode, or `--chip` |
+
+In virtual-CD mode every dongle shows `0bda:1a2b`, so eject the CD first or give `--chip 8852b` (etc.). The reads
+follow the Linux drivers (rtw89, rtl8xxxu) but have only been tested against simulated chips. On a Wi-Fi 6 chip
+the read may time out, because rtw89 powers the chip up before reading. It leaves no change behind. If that
+happens, send the driver's own dump instead: `check --file` reads rtw89 and rtl8xxxu dmesg eFuse dumps.
+
+What the dumps so far suggest is in [docs/community-dumps.md](docs/community-dumps.md). A dump from a dongle
+with **and** one without a CD, of the same chip, is the most useful thing to send.
+
 ## Disclaimer
 
 This project is not affiliated with or endorsed by Realtek Semiconductor Corp. or any dongle maker or seller.

@@ -30,6 +30,16 @@ KNOWN = {
     0xB820: "RTL8821CU Wi-Fi",
     0x2006: "RTL8821CU Wi-Fi",
 }
+# Other chips the tool can read (not write); the Linux drivers' device tables, vendor 0bda only.
+KNOWN.update({
+    0xF192: "RTL8192FU Wi-Fi",
+    0xB711: "RTL8188GU/RTL8710BU Wi-Fi",
+    0x8832: "RTL8852AU/8832AU Wi-Fi 6", 0x885A: "RTL8852AU Wi-Fi 6", 0x885C: "RTL8852AU Wi-Fi 6",
+    0xB832: "RTL8852BU/8832BU Wi-Fi 6", 0xB83A: "RTL8852BU Wi-Fi 6", 0xB852: "RTL8852BU Wi-Fi 6",
+    0xB85A: "RTL8852BU Wi-Fi 6", 0xA85B: "RTL8852BU Wi-Fi 6",
+    0xC832: "RTL8852CU/8832CU Wi-Fi 6", 0xC85A: "RTL8852CU Wi-Fi 6", 0xC85D: "RTL8852CU Wi-Fi 6",
+    0xB831: "RTL8851BU/8831BU Wi-Fi 6", 0xB851: "RTL8851BU Wi-Fi 6",
+})
 CD_PID = 0x1A2B
 
 
@@ -99,11 +109,17 @@ class UsbRegs:
     def read8(self, addr):
         return self._in(addr, 1)[0]
 
+    def read16(self, addr):
+        return struct.unpack("<H", self._in(addr, 2))[0]
+
     def read32(self, addr):
         return struct.unpack("<I", self._in(addr, 4))[0]
 
     def write8(self, addr, v):
         self._out(addr, bytes([v & 0xFF]))
+
+    def write16(self, addr, v):
+        self._out(addr, struct.pack("<H", v & 0xFFFF))
 
     def write32(self, addr, v):
         self._out(addr, struct.pack("<I", v & 0xFFFFFFFF))
