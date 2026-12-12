@@ -432,8 +432,8 @@ def cmd_burn(args, direction):
 EXPERIMENT_WARNING = """\
 *** EXPERIMENTAL ***  This burns a value that has NOT been shown to work on this chip. It is a test of a
 hypothesis drawn from other dongles' eFuse dumps. eFuse bits can never be erased. The dongle may stop working,
-or stop showing up on USB at all, permanently. This direct-USB write path has only been tested on a simulated
-chip. Go ahead only with a dongle you are prepared to lose. Keep it plugged in until this finishes."""
+or stop showing up on USB at all, permanently. This direct-USB write path has been used on one real dongle (an
+RTL8832BU); on every other chip it has only been tested in simulation. Go ahead only with a dongle you are prepared to lose. Keep it plugged in until this finishes."""
 
 
 def cmd_experiment(args):
@@ -466,7 +466,8 @@ def cmd_experiment(args):
         print(f"STOP: {e}. Nothing written.")
         return EXIT_STOP
     print()
-    print(f"Experiment {args.name}{' (undo)' if args.undo else ''}: 0x{p.addr:03X} {p.old:02X} -> {p.new:02X}")
+    print(f"Experiment {args.name}{' (undo)' if args.undo else ''}: "
+          + ", ".join(f"0x{a:03X} {old:02X} -> {new:02X}" for a, old, new in p.changes))
     for n in p.notes:
         print(f"  note: {n}")
     print(f"Burn {p.plan.describe()}")
@@ -509,13 +510,16 @@ def cmd_experiment(args):
     old_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         if hasattr(w, "write_bytes"):
-            got = w.write_bytes(p.plan.start, p.plan.data)
-            for k, b in enumerate(p.plan.data):
-                print(f"  0x{p.plan.start + k:03X} <- {b:02X}  read back {got[k]:02X}")
-            if got != p.plan.data:
-                print("FAILED: the bytes do not read back as written. Do NOT unplug; run "
-                      "`rtl-nocd dump --keep-mac -o after.json` and report it.")
-                return EXIT_ERR
+            start = p.plan.start
+            for hdr, words in p.plan.entries:       # one entry at a time, each verified before the next
+                data = hdr + bytes(x for _, b0, b1 in words for x in (b0, b1))
+                got = w.write_bytes(start, data)
+                print(f"  0x{start:03X} <- {hexs(data)}  read back {hexs(got)}")
+                if got != data:
+                    print("FAILED: the bytes do not read back as written. Stopped. Do NOT unplug; run "
+                          "`rtl-nocd dump --keep-mac -o after.json` and report it.")
+                    return EXIT_ERR
+                start += len(data)
         else:
             for k, b in enumerate(p.plan.data):
                 addr = p.plan.start + k
@@ -579,13 +583,14 @@ def main(argv=None):
         p.add_argument("--backup-dir", default="rtl-nocd-backups", help="where to save the eFuse backup")
 
     from .experiments import EXPERIMENTS
-    p = sub.add_parser("experiment", help="EXPERIMENTAL one-byte eFuse test burns (PERMANENT, may brick)",
+    p = sub.add_parser("experiment", help="EXPERIMENTAL eFuse test burns (PERMANENT, may brick)",
                        description="00c: RTL8821C/RTL8192F 0x00C 12 -> 10.  ax-late: Wi-Fi 6 0x48F "
-                                   "(8852A: 0x471) back to FE. See docs/community-dumps.md.")
+                                   "(8852A: 0x471) back to FE; ruled out on RTL8832BU.  ax-boot: RTL8832BU/8852BU, five "
+                                   "power-on bytes to the no-CD values. See docs/community-dumps.md.")
     p.add_argument("name", choices=sorted(EXPERIMENTS))
     dev_opts(p)
     chip_opt(p)
-    p.add_argument("--undo", action="store_true", help="set the byte back to its value before the experiment")
+    p.add_argument("--undo", action="store_true", help="set the bytes back to their values before the experiment")
     p.add_argument("--dry-run", action="store_true", help="show what would be burned; write nothing")
     p.add_argument("--backup-dir", default="rtl-nocd-backups", help="where to save the eFuse backup")
 

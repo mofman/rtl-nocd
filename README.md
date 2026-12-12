@@ -229,7 +229,7 @@ them would show which of the three bits is the real switch.
 ### Other chips: read only
 
 `list`, `check` and `dump` also read these chips. `fix` and `undo` refuse them: nobody knows yet which bits to change.
-To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns one suspected byte. It is
+To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns the suspected bytes. It is
 **EXPERIMENTAL and permanent**: read [docs/community-dumps.md](docs/community-dumps.md#experiments-rtl-nocd-experiment-permanent-may-brick) first.
 
 | Chip | Sold as | Identified by |
@@ -239,7 +239,7 @@ To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns 
 | RTL8710B | RTL8188GU / RTL8710BU (`0bda:b711`) | USB ID in Wi-Fi mode, or `--chip` |
 
 In virtual-CD mode every dongle shows `0bda:1a2b`, so eject the CD first or give `--chip 8852b` (etc.). The reads
-follow the Linux drivers (rtw89, rtl8xxxu) but have only been tested against simulated chips. On a Wi-Fi 6 chip
+follow the Linux drivers (rtw89, rtl8xxxu). On real hardware only the RTL8832BU read has been confirmed. On another Wi-Fi 6 chip
 the read may time out, because rtw89 powers the chip up before reading. It leaves no change behind. If that
 happens, send the driver's own dump instead: `check --file` reads rtw89 and rtl8xxxu dmesg eFuse dumps.
 

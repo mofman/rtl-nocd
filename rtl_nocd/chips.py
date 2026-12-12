@@ -77,10 +77,9 @@ RTL8192F = Chip(
 )
 
 _AX_LEADS = (
-    "every CD dongle seen rewrote the byte after the MAC last: 0x48F (0x471 on 8852A) FE -> F8/FA/81, "
-    "bit 0x04 cleared; the one no-CD dongle kept FE",
-    "also differing (one no-CD sample only): 0x005 bit 0x01, 0x01C bit 0x40, 0x042 bit 0x08, "
-    "0x070 bit 0x02, 0x0F5 bit 0x04",
+    "five power-on bits are set on every CD dongle seen and clear on the one no-CD dongle: 0x042 BOOT_MODE, "
+    "0x070 RES_USB_MASS_STORAGE_DESC, 0x005 APFN_ONMAC, 0x0F5 AUTO_WLPON, 0x01C R_DIS_PRST",
+    "ruled out on an RTL8832BU: 0x48F back to FE did not remove the CD",
 )
 
 

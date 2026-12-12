@@ -19,6 +19,7 @@ byte. The only bytes left over are 0x800+ in the 8852B/C dumps, which come from 
 | `RTL8832AU.txt` | RTL8832AU (Tenda U18) | yes | rtw89 AX |
 | `RTL8832BU-with-cd.txt` | RTL8832BU (unbranded AX1800) | yes | rtw89 AX |
 | `RTL8832CU.txt` | RTL8832CU (Brostrend AX8) | yes | rtw89 AX |
+| `rtl8832bu-after.json` | the same unbranded RTL8832BU after `ax-late` | yes | rtl-nocd JSON |
 | `RTL8832BU-no-cd.txt` | RTL8832BU (Brostrend AX4L) | **no** | rtw89 AX |
 
 ## 1. RTL8811CU (Tenda U9): same bytes as the W69, but no late patch
@@ -80,35 +81,34 @@ Every CD dongle rewrote this byte at the very end of programming, in the same en
 is cleared on all four and set on the no-CD dongle. The no-CD dongle's MAC entry deliberately leaves this word
 out (word mask covers 0x488–0x48D only).
 
-This matches the W69's pattern: a value written late, after the normal programming. rtw89 does not use this
-byte: `struct rtw8852bx_u_efuse` ends at the MAC (0x48D), and rtw8851b is the same. So whatever reads it is
-the chip's ROM or firmware, not the driver. Our 8821C knowledge says that is where the CD/flash switch lives.
+**Tested and ruled out on the RTL8832BU** (12 December 2026, dubhater). `experiment ax-late` burned `39 17 C1 FE` at
+0x11A. It read back correctly, 0x48F is the only logical byte that changed (`rtl8832bu-after.json`), and Wi-Fi
+still works, but the CD is still there. The 8852A/C and 8851B were not tested. This was also the first real eFuse
+write through this tool's Wi-Fi 6 path.
 
-### 3b. Main-pass bits that also separate CD from no-CD
+### 3b. Five power-on bits: the current lead
 
-Same value on all four CD dongles, different on the no-CD one (rtw89 treats 0x000–0x20F as reserved):
+The same on all four CD dongles and different on the no-CD one. The report from the burned RTL8832BU includes
+registers 0x000-0x0FF, and most programmed eFuse bytes there equal the register at the same address (0x01C, 0x06A,
+0x070, 0x0F4, 0x0F8...). So this area appears to hold the registers' power-on defaults, and Realtek's register
+header (`mac_reg_ax.h`) names the bits:
 
-| Byte | no-CD | CD (all four) | Bit | Notes |
+| eFuse byte | no-CD | CD (all four) | Register bit | Name |
 |---|---|---|---|---|
-| 0x005 | `00` | `01` | 0x01 | |
-| 0x01C | `00` | `40` | 0x40 | `40` is in Realtek's **first** entry on every chip; the no-CD vendor overwrote it with `00` |
-| 0x042 | `00` | `08` | 0x08 | |
-| 0x070 | `24` | `26` | 0x02 | |
-| 0x0F5 | `22` | `26` | 0x04 | |
-| 0x2C1 | `01` | `21` | 0x20 | 8852B: `ac_mode` bitfield in rtw89; 8851B: reserved. Probably not the CD |
+| 0x042 | `00` | `08` | 0x0040 bit 19 | `BOOT_MODE` |
+| 0x070 | `24` | `26` | 0x0070 bit 1 | `RES_USB_MASS_STORAGE_DESC` |
+| 0x005 | `00` | `01` | 0x0004 bit 8 | `APFN_ONMAC` |
+| 0x0F5 | `22` | `26` | 0x00F4 bit 10 | `AUTO_WLPON` |
+| 0x01C | `00` | `40` | 0x001C bit 6 | `R_DIS_PRST` |
 
-0x005, 0x042, 0x070 and 0x0F5 are written one after another in a single run of entries on every dongle, so
-they look like one "profile" chosen in the vendor's programming tool. They differ from the late 0x48F patch:
-the no-CD vendor actively programmed the other values.
-
-### What can and cannot be concluded
-
-- Only **one** no-CD Wi-Fi 6 dongle exists in the set, and it is a different brand from its CD sibling. Every
-  row in 3b could be a brand or BT/no-BT difference rather than the CD. 0x48F is the most CD-like because it is
-  late, outside the driver's struct, and set by four different vendors on three chips.
-- One reading of 0x01C fits the W69 picture: Realtek ships the chip with the CD default-on (0x01C = `40`), and a
-  vendor that does not want it clears the bit. If so, the no-CD AX4L shows the "off" value directly.
-- Nothing here has been tested by writing. All AX eFuse writes are untested by this project.
+- When `BOOT_MODE` is set, Realtek's `mac_pwr_switch` and rtw89 clear it together with `APFN_ONMAC`, `AUTO_WLPON`
+  and `R_DIS_PRST`: the same four bits.
+- `RES_USB_MASS_STORAGE_DESC` has the same name and place as the RTL8821C bit that went 1 -> 0 on the W69 when its CD
+  was ejected.
+- The likely reading is one setting, "boot by itself from flash, as a CD". That is inferred from names and driver
+  code; it has not been tested by writing.
+- 0x2C1 (`21` on CD dongles, `01` on the no-CD one) also differs. rtw89 names that bit `ac_mode`, an RF setting.
+- There is still only **one** no-CD Wi-Fi 6 dongle to compare with.
 
 ## 4. RTL8188GU / RTL8710BU (`0bda:b711`)
 
@@ -144,21 +144,27 @@ registers, not 0x0030), so `rtl-nocd` could not read or write it as it stands.
 
 1. **8821C bisection:** a second W69-style dongle, burning **only 0x00C `12` → `10`** (one 3-byte entry,
    `1B 10 00` if 0x00D is `00`). The 8192F result makes this the best single test.
-2. **More no-CD Wi-Fi 6 dumps**, especially another 8832BU or 8832CU, to thin out the 3b list.
-3. **AX register test without burning** (as in W69 step 4): read 0x0000–0x01FF and the USB register block in
-   CD mode and Wi-Fi mode on one AX dongle, and look for a byte that mirrors 0x48F or 0x01C.
+2. **`experiment ax-boot` on the RTL8832BU** (below).
+3. **No-CD dumps of the 8832AU, 8832CU and 8851BU**, to know the right "off" values for those chips.
 4. **A no-CD RTL8811CU/8821CU and a no-CD 8188GU dump**, as negative controls.
 
 ## Experiments (`rtl-nocd experiment`): PERMANENT, may brick
 
-Two one-byte test burns, added so a volunteer can test the leads above on a dongle they accept losing. Nothing
-here has been run on real hardware yet. Each writes **one** eFuse entry, and refuses to run unless the
-dongle's eFuse is exactly in the state the experiment was designed from.
+Test burns for a volunteer with a dongle they accept losing. Each refuses to run unless the dongle's eFuse is
+exactly in the state the experiment was designed from. Only `ax-late` on an RTL8832BU has been run on real hardware.
 
-| Experiment | Chips | Change | Entry burned (from the community dumps) |
-|---|---|---|---|
-| `00c` | RTL8821C, RTL8192F | 0x00C `12` → `10` (bit 0x02 off) | Tenda U9 `1B 10 00`; Comfast CF-826F `1B 10 A0` |
-| `ax-late` | RTL8852A/B/C, RTL8851B | 0x48F (8852A: 0x471) back to `FE` | `39 17 C1 FE` (8832BU, 8832CU, 8851BU); `38 EE C1 FE` (8832AU) |
+| Experiment | Chips | Change | Entries burned (from the community dumps) | Result |
+|---|---|---|---|---|
+| `ax-boot` | RTL8852B (8832BU) | 0x005 `01`→`00`, 0x01C `40`→`00`, 0x042 `08`→`00`, 0x070 `26`→`24`, 0x0F5 `26`→`22` | `30 0B 82 00`, `30 3B 00 00`, `30 8D 00 00`, `30 EE 24 80`, `31 EB 48 22` | not run yet |
+| `00c` | RTL8821C, RTL8192F | 0x00C `12` → `10` (bit 0x02 off) | Tenda U9 `1B 10 00`; Comfast CF-826F `1B 10 A0` | not run yet |
+| `ax-late` | RTL8852A/C, RTL8851B (8852B: `--undo` only) | 0x48F (8852A: 0x471) back to `FE` | `39 17 C1 FE`; 8852A `38 EE C1 FE` | 8832BU: CD still there |
+
+**`ax-boot`** burns the same 20 bytes, in the same order, as the maker of the no-CD Brostrend AX4L (its entries #27-31).
+Afterwards 0x000-0x0FF equals the AX4L's. All five go together because that combination is known to work on an
+RTL8832BU, and a subset has never been seen. **It is riskier than the one-byte tests:** these bits control how the
+chip powers up, and a bad mix might not enumerate. Entries are burned one at a time, each checked before the next.
+If it stops part-way, **do not unplug**: run it again and it burns only what is left. If it then refuses, an entry
+is half-written; keep the dongle plugged in and send a `dump`. A timed-out write may still have burned some bits.
 
 The Wi-Fi 6 entries have exactly the form of Realtek's own first entries on these dongles (`39 17 C1 FE`,
 `38 EE C1 FE`). They were built the way Realtek's driver builds them (`proc_write_log_efuse`).
@@ -172,7 +178,7 @@ with `--chip`.
 
 ```bash
 rtl-nocd dump -o before.json                       # keep this; MAC redacted
-rtl-nocd experiment 00c --dry-run                  # or: ax-late. Shows the exact bytes; writes nothing
+rtl-nocd experiment 00c --dry-run                  # or: ax-boot. Shows the exact bytes; writes nothing
 rtl-nocd experiment 00c                            # backup with MAC, preflight, then asks for EXPERIMENT-xxxx
 # unplug, wait, plug in; then:
 lsusb; rtl-nocd list; rtl-nocd dump -o after.json  # CD (0bda:1a2b) or straight Wi-Fi? Does Wi-Fi still work?
@@ -192,6 +198,6 @@ rtl-nocd experiment 00c --undo                     # if needed: sets the byte ba
 
 | After replug | Means |
 |---|---|
-| Wi-Fi, no CD, Wi-Fi works | the byte is the switch (or one of them) for that chip |
-| still the CD | not this byte alone; `--undo` it, or leave it, and report |
+| Wi-Fi, no CD, Wi-Fi works | the switch is among the bytes changed |
+| still the CD | not these bytes alone; `--undo` it, or leave it, and report |
 | does not enumerate | bricked; please report anyway, it rules this out |
