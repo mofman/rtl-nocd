@@ -5,8 +5,11 @@ exactly in the state the experiment was designed from.
 
   00c      RTL8821C / RTL8192F: 0x00C 12 -> 10 (clear bit 0x02). The RTL8192FU (Comfast CF-826F) shows this bit
            as its only late patch; on the RTL8821C W69 it was one of three bits cleared together.
-  ax-boot  RTL8852B only: set the five power-on bytes that differ between a CD and a no-CD RTL8832BU to the
-           no-CD dongle's values (see AX_BOOT). All five together are a combination known to work; a subset is not.
+  ax-boot  RTL8852B: set the five power-on bytes that differ between a CD and a no-CD RTL8832BU to the
+           no-CD dongle's values (see AX_BOOT). WORKED on an RTL8832BU (13 December 2026: CD gone, Wi-Fi works).
+           Which of the five is the switch is not known; a subset has never been tried.
+           RTL8922A (RTL8912AU, Wi-Fi 7): same five CD values, same change, but NEVER TRIED: neither the change nor
+           this tool's write sequence (taken from Realtek's Windows driver) has been run on a real one.
   ax-late  Wi-Fi 6: 0x48F (0x471 on the 8852A) back to FE. RULED OUT on the RTL8832BU (12 December 2026: burned and
            read back correctly, Wi-Fi still works, CD still there), so refused on the RTL8852B except to --undo.
 
@@ -14,8 +17,8 @@ exactly in the state the experiment was designed from.
 """
 from dataclasses import dataclass, field
 
-from .chips import AX, HALMAC, Chip
-from .efuse import Decoded, EfuseError, Plan, apply_plan, decode, plan_change
+from .chips import AX, BE, HALMAC, Chip
+from .efuse import Decoded, EfuseError, Plan, apply_plan, decode, plan_change, rtw89_header
 
 
 @dataclass
@@ -45,7 +48,7 @@ def late_addr(chip: Chip) -> int:
 EXPERIMENTS = {
     "00c": ("8821c", "8192f"),
     "ax-late": ("8852a", "8852b", "8852c", "8851b"),
-    "ax-boot": ("8852b",),
+    "ax-boot": ("8852b", "8922a"),
 }
 
 # The low eFuse bytes are power-on defaults of the registers at the same addresses (names: Realtek mac_reg_ax.h).
@@ -88,7 +91,13 @@ def target(name: str, dec: Decoded, chip: Chip, undo=False):
     if chip.key not in EXPERIMENTS[name]:
         raise Stop(f"experiment {name} is not for {chip.name}")
     if name == "ax-boot":
-        return _ax_boot(dec, undo)
+        changes, notes = _ax_boot(dec, undo)
+        if chip.family == BE:
+            notes.append("UNTESTED on this chip: these are the values that removed the CD on an RTL8832BU. No no-CD "
+                         "dump of this chip has been seen")
+            notes.append("UNTESTED write path: this tool has never written a real Wi-Fi 7 chip. Its sequence was "
+                         "copied from the machine code of Realtek's Windows driver")
+        return changes, notes
     notes = []
     if name == "00c":
         a = 0x00C
@@ -128,7 +137,7 @@ def target(name: str, dec: Decoded, chip: Chip, undo=False):
     return {a: hist[-2]}, notes
 
 
-def plan_ax(dec: Decoded, changes: dict) -> Plan:
+def plan_ax(dec: Decoded, chip: Chip, changes: dict) -> Plan:
     """proc_write_log_efuse (mac_ax): one entry per changed word; a word's other byte keeps its value."""
     target_map = bytearray(dec.logical)
     for a, v in changes.items():
@@ -137,7 +146,7 @@ def plan_ax(dec: Decoded, changes: dict) -> Plan:
     for word in sorted({a & ~1 for a in changes}):
         blk, w = word >> 3, (word & 7) >> 1
         b0, b1 = target_map[word], target_map[word + 1]
-        hdr = bytes([0x30 | (blk >> 4), ((blk & 0x0F) << 4) | ((1 << w) ^ 0x0F)])
+        hdr = rtw89_header(chip, blk, (1 << w) ^ 0x0F)
         entries.append((hdr, [(word, b0, b1)]))
         data += hdr + bytes([b0, b1])
     return Plan(dec.end, bytes(data), entries)
@@ -147,10 +156,10 @@ def propose(name: str, phys: bytes, dec: Decoded, chip: Chip, undo=False) -> Pro
     if not dec.clean:
         raise Stop(f"the eFuse map does not decode cleanly: {dec.error}")
     changes, notes = target(name, dec, chip, undo)
-    if chip.family == AX:
+    if chip.family in (AX, BE):
         if any(e.header[0] >> 4 != 0x3 for e in dec.entries):
             raise Stop("an existing entry has a header not of the 0x3_ form Realtek's writer uses; not touching it")
-        plan = plan_ax(dec, changes)
+        plan = plan_ax(dec, chip, changes)
     elif chip.family == HALMAC:
         # the RTL8192F has no published MP mask; this experiment writes only word 0x00C, which the 8821C mask allows
         unmasked = Chip(**{**chip.__dict__, "mp_mask": bytes([0xFF] * 32)}) if not chip.mp_mask else chip

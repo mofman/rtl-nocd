@@ -24,9 +24,9 @@
 > - **Writing** has been done once on real hardware, on the W69. That burn went through Realtek's driver in its
 >   factory test mode, from a Linux VM, and wrote the same 8 bytes at the same offset that this tool plans. The
 >   driver ran the same register sequence that `rtl_nocd/efuse.py` copies from it. This tool's own Python
->   version of that sequence, sent straight over USB, has only been tested against a simulated chip. It has
->   not yet burned a real dongle.
-> - **Only one dongle model** (the W69 below) has been examined at all.
+>   version of that sequence, sent straight over USB, has only been tested against a simulated chip. `fix` has
+>   not yet burned a real dongle. (The separate Wi-Fi 6 `experiment` writer has, on one RTL8832BU.)
+> - **`fix` knows only one dongle model** (the W69 below).
 >
 > Use it only on a dongle you can afford to lose. Run `check` and `fix --dry-run` first, and read what they
 > say. There is no warranty, and you use it entirely at your own risk (see the [licence](LICENSE)).
@@ -59,6 +59,7 @@ Only dongles whose eFuse has actually been read are listed. "Result" is what hap
 | Brand / seller | Model | Board marking | Chip | USB ID: CD → Wi-Fi | Verdict before | Fixed with | Result | Date |
 |---|---|---|---|---|---|---|---|---|
 | JAPOO (no-name W69) | [W69 600 Mbps dual-band (Amazon UK, B0F7RVSXRW)](https://www.amazon.co.uk/JAPOO-RTL8821CU-Wireless-Adapter-Supports-600M-Antennae/dp/B0F7RVSXRW?th=1) | `YH-3` | RTL8821CU (chip ID 0x09), 25Q64 SPI flash | `0bda:1a2b` → `0bda:c820` | `MATCH` | Realtek driver, MP mode | Starts as `802.11ac NIC`, no CD | 2026-11-22 |
+| Unbranded AX1800 (tested by dubhater) | – | – | RTL8832BU | `0bda:1a2b` → `0bda:b832` | `UNKNOWN` | `experiment ax-boot`, after `ax-late` | Starts as Wi-Fi, no CD; Wi-Fi works | 2026-12-13 |
 
 To add a dongle, open an issue with:
 - `rtl-nocd dump -o report.json`;
@@ -228,7 +229,8 @@ them would show which of the three bits is the real switch.
 
 ### Other chips: read only
 
-`list`, `check` and `dump` also read these chips. `fix` and `undo` refuse them: nobody knows yet which bits to change.
+`list`, `check` and `dump` also read these chips. `fix` and `undo` refuse them. On the RTL8832BU, `rtl-nocd experiment ax-boot`
+removed the CD on the one dongle it was tried on. For the others, nobody has confirmed which bits to change.
 To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns the suspected bytes. It is
 **EXPERIMENTAL and permanent**: read [docs/community-dumps.md](docs/community-dumps.md#experiments-rtl-nocd-experiment-permanent-may-brick) first.
 
@@ -236,10 +238,11 @@ To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns 
 |---|---|---|
 | RTL8192F | RTL8192FU | register 0x00FC (0x0D) |
 | RTL8852A / B / C, RTL8851B (Wi-Fi 6) | RTL8832AU / BU / CU, RTL8852BU, RTL8851BU | USB ID in Wi-Fi mode, or `--chip` |
+| RTL8922A (Wi-Fi 7) | RTL8912AU, RTL8922AU (`0bda:8912`) | USB ID in Wi-Fi mode, or `--chip` |
 | RTL8710B | RTL8188GU / RTL8710BU (`0bda:b711`) | USB ID in Wi-Fi mode, or `--chip` |
 
 In virtual-CD mode every dongle shows `0bda:1a2b`, so eject the CD first or give `--chip 8852b` (etc.). The reads
-follow the Linux drivers (rtw89, rtl8xxxu). On real hardware only the RTL8832BU read has been confirmed. On another Wi-Fi 6 chip
+follow the Linux drivers (rtw89, rtl8xxxu). On real hardware only the RTL8832BU read has been confirmed. On another Wi-Fi 6 or 7 chip
 the read may time out, because rtw89 powers the chip up before reading. It leaves no change behind. If that
 happens, send the driver's own dump instead: `check --file` reads rtw89 and rtl8xxxu dmesg eFuse dumps.
 

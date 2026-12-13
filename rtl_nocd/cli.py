@@ -1,6 +1,7 @@
 """rtl-nocd: check, and if it matches the known pattern, turn off the virtual CD of an RTL8821CU dongle.
 
-Other Realtek chips (RTL8192F, RTL8710B/8188GU, Wi-Fi 6 RTL8851B/8852A/B/C) can be read and checked, not written.
+Other Realtek chips (RTL8192F, RTL8710B/8188GU, Wi-Fi 6 RTL8851B/8852A/B/C,
+Wi-Fi 7 RTL8922A) can be read and checked, not written.
 """
 import argparse
 import datetime
@@ -12,7 +13,7 @@ import signal
 import sys
 
 from . import __version__
-from .chips import BY_REG_ID, CHIPS, HALMAC, MAC_LEN, PID_CHIP, REG_SYS_CFG2, chip_name, resolve
+from .chips import BE, BY_REG_ID, CHIPS, HALMAC, MAC_LEN, PID_CHIP, REG_SYS_CFG2, chip_name, resolve
 from .efuse import EfuseError, EfuseIO, apply_plan, decode, late_entries, plan_change, rewrites
 from . import dumpfiles
 from .patterns import ALREADY_FIXED, MATCH, detect
@@ -68,7 +69,8 @@ def load_file(path: str, chip_override=None) -> Snapshot:
             raise SystemExit(f"{path}: cannot tell which chip this {td.source} is from; give --chip")
         s = Snapshot(dumpfiles.to_bytes(td.phys, chip.efuse_size), chip, "", f"from {td.source}")
         if td.driver_logical and s.dec:
-            s.driver_mismatch = dumpfiles.mismatches(s.dec.logical, td.driver_logical)
+            s.driver_mismatch = dumpfiles.mismatches(s.dec.logical, td.driver_logical,
+                                                       0x800 if chip.family != BE else chip.logical_size)
         return s
     if chip_override and resolve(chip_override) not in (None, CHIPS["8821c"]):
         raise SystemExit(f"{path}: not a format known for {chip_override}")
@@ -136,7 +138,7 @@ def read_snapshot(dev, with_regs=True, chip_override=None) -> Snapshot:
     if chip is None:
         if dev.idProduct == usbio.CD_PID:
             print("Note: in virtual-CD mode only RTL8821C/RTL8192F can be told apart by register. Eject the CD "
-                  "first, or give --chip (8852a, 8852b, 8852c, 8851b, 8710b).", file=sys.stderr)
+                  "first, or give --chip (8852a, 8852b, 8852c, 8851b, 8922a, 8710b).", file=sys.stderr)
         return Snapshot(b"", reg_id, usb_id, "", rdump)
     io = readers.reader_for(regs, chip)
     a = io.read(0, chip.efuse_size)
@@ -180,6 +182,18 @@ def cmd_list(args):
     return EXIT_OK
 
 
+def logical_hex(logical, chip):
+    """The logical map as hex. Wi-Fi 7 maps are 448 KB and nearly all blank, so only each page's used part."""
+    if chip.family != BE:
+        return bytes(logical).hex()
+    out = {}
+    for page in range(0, len(logical), 0x10000):
+        used = bytes(logical[page:page + 0x10000]).rstrip(b"\xFF")
+        if used:
+            out[f"0x{page:05X}"] = used.hex()
+    return out
+
+
 def report(s: Snapshot, keep_mac=False) -> dict:
     out = {"tool": f"rtl-nocd {__version__}", "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
            "usb": s.usb_id, "mode": s.mode,
@@ -218,7 +232,7 @@ def report(s: Snapshot, keep_mac=False) -> dict:
     out.update({
         "writable": s.chip.writable,
         "physical": bytes(phys).hex(),
-        "logical": bytes(logical).hex(),
+        "logical": logical_hex(logical, s.chip),
         "decoded_clean": s.dec.clean, "decode_error": s.dec.error,
         "used": s.dec.end, "free": s.dec.free(s.chip),
         "verdict": v.status, "reason": v.reason,
@@ -484,6 +498,8 @@ def cmd_experiment(args):
         w = EfuseIO(regs)
     elif chip.key == "8192f":
         w = writers.R8192fEfuseWriter(regs, chip)
+    elif chip.family == BE:
+        w = writers.BeEfuseWriter(regs, chip)
     else:
         w = writers.AxEfuseWriter(regs, chip)
     mac = mac_of(s.dec.logical, chip)
@@ -586,7 +602,7 @@ def main(argv=None):
     p = sub.add_parser("experiment", help="EXPERIMENTAL eFuse test burns (PERMANENT, may brick)",
                        description="00c: RTL8821C/RTL8192F 0x00C 12 -> 10.  ax-late: Wi-Fi 6 0x48F "
                                    "(8852A: 0x471) back to FE; ruled out on RTL8832BU.  ax-boot: RTL8832BU/8852BU, five "
-                                   "power-on bytes to the no-CD values. See docs/community-dumps.md.")
+                                   "power-on bytes to the no-CD values (RTL8912AU/8922AU too: never tried there). See docs/community-dumps.md.")
     p.add_argument("name", choices=sorted(EXPERIMENTS))
     dev_opts(p)
     chip_opt(p)

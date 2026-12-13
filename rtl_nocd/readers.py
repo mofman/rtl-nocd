@@ -6,13 +6,15 @@ Each reader follows the Linux driver for its chip, and restores every register b
   rtw89_enable/disable_efuse_pwr_cut_ddv and rtw89_switch_efuse_bank. rtw89 powers the MAC on before it
   reads; we do not, because the eFuse controller sits in the always-on system block. If a chip refuses to
   read that way, the poll times out and we say so; nothing is left changed.
+* rtw89 Wi-Fi 7 (RTL8922A: RTL8922AU/RTL8912AU): efuse_be.c rtw89_dump_physical_efuse_map_ddv_be, 4 bytes at a time.
+  As above we do not power the chip on, nor switch Bluetooth off as rtw89 does around the read.
 * RTL8710B (RTL8188GU): rtl8xxxu 8710b.c rtl8710b_read_efuse8, which the driver runs before power-on.
 * RTL8192F: the halmac-style controller at 0x0030, as for the RTL8821C (efuse.EfuseIO.read), which has been
   used on a real RTL8192FU.
 """
 import time
 
-from .chips import AX, HALMAC, R8710B, Chip
+from .chips import AX, BE, HALMAC, R8710B, Chip
 from .efuse import EfuseError, EfuseIO
 
 POLL_TIMEOUT_S = 1.0
@@ -33,6 +35,13 @@ R_AX_PMC_DBG_CTRL2 = 0x00CC
 B_AX_SYSON_DIS_PMCR_AX_WRMSK = 1 << 2
 R_AX_SYS_CFG1 = 0x00F0
 CHIP_VER_SHIFT = 12                  # B_AX_CHIP_VER_MASK GENMASK(15, 12); 0 = CHIP_CAV
+
+# rtw89 reg.h, Wi-Fi 7. 0x0000, 0x00CC and 0x00F0 have the same bits as above.
+R_BE_EFUSE_CTRL = 0x0030             # bit 29 ready, bits 0-15 address
+B_BE_EF_ADDR_MASK = 0xFFFF
+R_BE_EFUSE_CTRL_1_V1 = 0x0034        # 4 data bytes
+R_BE_EFUSE_CTRL_2_V1 = 0x00A4
+B_BE_EF_BURST = 1 << 19
 
 # rtl8xxxu regs.h (8710B registers below 0x100 are reached at 0x8000 + addr over USB)
 REG_EFUSE_INDIRECT_CTRL_8710B = 0x806C
@@ -106,6 +115,52 @@ class AxEfuseReader:
                     r.write32(addr, v)
 
 
+class BeEfuseReader:
+    """rtw89 Wi-Fi 7 DDV eFuse read. Volatile registers only, put back afterwards."""
+
+    def __init__(self, regs, chip: Chip):
+        self.r, self.chip = regs, chip
+
+    def _word(self, addr: int) -> bytes:
+        self.r.write32(R_BE_EFUSE_CTRL, addr & B_BE_EF_ADDR_MASK)
+        t0 = time.monotonic()
+        while True:
+            v = self.r.read32(R_BE_EFUSE_CTRL)
+            if v & B_AX_EF_RDY:
+                return self.r.read32(R_BE_EFUSE_CTRL_1_V1).to_bytes(4, "little")
+            if time.monotonic() - t0 > POLL_TIMEOUT_S:
+                raise EfuseError(f"eFuse controller did not answer (0x0030 = 0x{v:08X}); this chip may need "
+                                 "to be powered on by its driver first. Use the driver's dump instead.")
+
+    def read(self, offset: int, size: int) -> bytes:
+        r = self.r
+        cc, iso = r.read8(R_AX_PMC_DBG_CTRL2), r.read16(R_AX_SYS_ISO_CTRL)
+        c2 = r.read32(R_BE_EFUSE_CTRL_2_V1)
+        # rtw89 leaves the power cut alone on cut A (CHIP_CAV)
+        power_cut = (r.read32(R_AX_SYS_CFG1) >> CHIP_VER_SHIFT) & 0xF != 0
+        try:
+            r.write8(R_AX_PMC_DBG_CTRL2, cc | B_AX_SYSON_DIS_PMCR_AX_WRMSK)
+            if power_cut:
+                r.write16(R_AX_SYS_ISO_CTRL, iso | B_AX_PWC_EV2EF_B14)
+                time.sleep(0.001)
+                r.write16(R_AX_SYS_ISO_CTRL, iso | B_AX_PWC_EV2EF_B14 | B_AX_PWC_EV2EF_B15)
+                r.write16(R_AX_SYS_ISO_CTRL, (iso | B_AX_PWC_EV2EF_B14 | B_AX_PWC_EV2EF_B15) & ~B_AX_ISO_EB2CORE)
+            r.write32(R_BE_EFUSE_CTRL_2_V1, c2 | B_BE_EF_BURST)
+            first = offset & ~3
+            out = b"".join(self._word(a) for a in range(first, offset + size, 4))
+            return out[offset - first:offset - first + size]
+        finally:
+            if power_cut:
+                cur = r.read16(R_AX_SYS_ISO_CTRL)
+                for bit in (B_AX_ISO_EB2CORE, B_AX_PWC_EV2EF_B15, B_AX_PWC_EV2EF_B14):     # rtw89's order
+                    if bit == B_AX_PWC_EV2EF_B14:
+                        time.sleep(0.001)
+                    cur = (cur & ~bit) | (iso & bit)
+                    r.write16(R_AX_SYS_ISO_CTRL, cur)
+            r.write8(R_AX_PMC_DBG_CTRL2, cc)
+            r.write32(R_BE_EFUSE_CTRL_2_V1, c2)
+
+
 class R8710bEfuseReader:
     """rtl8710b_read_efuse8: address to 0x80F8, read command to 0x806C, wait for bit 31 to clear, data in 0x809C."""
 
@@ -132,6 +187,8 @@ def reader_for(regs, chip: Chip):
         return EfuseIO(regs)
     if chip.family == AX:
         return AxEfuseReader(regs, chip)
+    if chip.family == BE:
+        return BeEfuseReader(regs, chip)
     if chip.family == R8710B:
         return R8710bEfuseReader(regs, chip)
     raise EfuseError(f"no reader for {chip.name}")

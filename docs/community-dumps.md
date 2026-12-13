@@ -6,20 +6,23 @@ Dumps from GitHub user dubhater, December 2026, in `community-dumps/`. Reproduce
 python3 -I tools/compare_dumps.py
 ```
 
-The script decodes all three eFuse formats: halmac (8821C, 8192F), the rtl8xxxu dump of the 8710BU, and
-rtw89 AX (8851B, 8852A/B/C). Every decoded logical map matches the one the driver itself printed, byte for
+The script decodes all four eFuse formats: halmac (8821C, 8192F), the rtl8xxxu dump of the 8710BU,
+rtw89 AX (8851B, 8852A/B/C) and rtw89 BE (8922A). Every decoded logical map matches the one the driver itself printed, byte for
 byte. The only bytes left over are 0x800+ in the 8852B/C dumps, which come from the separate DAV bank.
 
 | Dump | Chip | CD? | Format |
 |---|---|---|---|
 | `tenda-u9.json` | RTL8811CU (`0bda:c811`) | yes | halmac |
 | `comfast-cf-826f.json` | RTL8192FU (`0bda:f192`) | yes | halmac |
-| `wifi4-free-driver-…-b711.txt` | RTL8188GU / RTL8710BU (`0bda:b711`) | yes | rtl8xxxu, 1-byte headers |
+| `wifi4-free-driver-…-b711.txt` | RTL8188GU / RTL8710BU (`0bda:b711`) | yes | rtl8xxxu, 1-byte headers; stops at 0x047 |
+| `wifi4-free-driver-…-b711-complete.txt` | the same dongle, all 512 bytes | yes | the same, without the logical map |
 | `RTL8851BU.txt` | RTL8851BU | yes | rtw89 AX |
 | `RTL8832AU.txt` | RTL8832AU (Tenda U18) | yes | rtw89 AX |
 | `RTL8832BU-with-cd.txt` | RTL8832BU (unbranded AX1800) | yes | rtw89 AX |
 | `RTL8832CU.txt` | RTL8832CU (Brostrend AX8) | yes | rtw89 AX |
 | `rtl8832bu-after.json` | the same unbranded RTL8832BU after `ax-late` | yes | rtl-nocd JSON |
+| `rtl8832bu-after-ax-boot.json` | the same dongle after `ax-boot` too | **no** (removed) | rtl-nocd JSON |
+| `RTL8912AU.txt` | RTL8912AU (rtw89 8922A, Wi-Fi 7) | not stated | rtw89 BE, 3-byte headers |
 | `RTL8832BU-no-cd.txt` | RTL8832BU (Brostrend AX4L) | **no** | rtw89 AX |
 
 ## 1. RTL8811CU (Tenda U9): same bytes as the W69, but no late patch
@@ -86,7 +89,12 @@ out (word mask covers 0x488–0x48D only).
 still works, but the CD is still there. The 8852A/C and 8851B were not tested. This was also the first real eFuse
 write through this tool's Wi-Fi 6 path.
 
-### 3b. Five power-on bits: the current lead
+### 3b. Five power-on bits: CONFIRMED on the RTL8832BU
+
+**Clearing all five removed the CD** (13 December 2026, dubhater, `experiment ax-boot`): the dongle starts straight as
+Wi-Fi, and Wi-Fi still works. `rtl8832bu-after-ax-boot.json` shows exactly the 20 planned bytes burned at 0x11E, only
+the five intended logical bytes changed, and 906 bytes still free. Which of the five is the switch is not known.
+0x48F had already been set back to `FE` on this dongle; the AX4L has `FE` too, so whether that also matters is untested.
 
 The same on all four CD dongles and different on the no-CD one. The report from the burned RTL8832BU includes
 registers 0x000-0x0FF, and most programmed eFuse bytes there equal the register at the same address (0x01C, 0x06A,
@@ -105,10 +113,40 @@ header (`mac_reg_ax.h`) names the bits:
   and `R_DIS_PRST`: the same four bits.
 - `RES_USB_MASS_STORAGE_DESC` has the same name and place as the RTL8821C bit that went 1 -> 0 on the W69 when its CD
   was ejected.
-- The likely reading is one setting, "boot by itself from flash, as a CD". That is inferred from names and driver
-  code; it has not been tested by writing.
+- The likely reading is one setting, "boot by itself from flash, as a CD". The burn supports this, but the names
+  of the single bits are still only inferred from driver code.
 - 0x2C1 (`21` on CD dongles, `01` on the no-CD one) also differs. rtw89 names that bit `ac_mode`, an RF setting.
-- There is still only **one** no-CD Wi-Fi 6 dongle to compare with.
+  It is ruled out as the switch: the fixed dongle still has `21` and no CD.
+- The AX4L is still the only Wi-Fi 6 dongle seen that was **sold** without a CD.
+
+### 3c. RTL8912AU (Wi-Fi 7): the same five values
+
+This chip uses a newer format: 3-byte headers (`30 00 0B` = logical 0x004, words as before). Its
+last six entries, at physical 0x1E3-0x200 and after the MAC, are:
+
+| Entry | Logical | Value | On the 8832BU with CD |
+|---|---|---|---|
+| `30 00 0B 82 01` | 0x004 | `82 01` | same |
+| `30 00 3B 40 00` | 0x01C | `40 00` | same |
+| `30 00 8D 08 00` | 0x042 | `08 00` | same |
+| `30 00 EE 26 80` | 0x070 | `26 80` | same |
+| `30 01 2B 20 30` | 0x094 | `20 30` | not part of the set |
+| `30 01 EB 48 26` | 0x0F4 | `48 26` | same |
+
+Realtek's Wi-Fi 7 header (`mac_reg_be.h`) has the same five names at the same bits. So the same change is the obvious
+candidate there, but nobody has tried it and there is no no-CD dump.
+
+The tool reads this chip (`dump`, `check`; tested on this dump and in simulation, not yet on a real dongle) and plans the
+change: `rtl-nocd experiment ax-boot --dry-run` shows 25 bytes, `30 00 0B 82 00`, `30 00 3B 00 00`, `30 00 8D 00 00`,
+`30 00 EE 24 80`, `30 01 EB 48 22`.
+
+**It can also burn them, but neither the change nor the write path has been tried on a real Wi-Fi 7 chip.** No source for
+programming this eFuse is public (rtw89 only reads it), so the sequence comes from the machine code of Realtek's Windows
+driver: `rtwlanu7.sys` 5002.24.126.0, from the ASUS ROG USB-BE92 package, SHA-256
+`1063ea67e96f7e21edd2c79e0f32bdbf594ad24f68663283a16547a10f5d071f`. Its entry writer, `proc_write_log_efuse_word_be`,
+builds exactly the entry form above and sends it as 4 bytes, then 1. Differences from Wi-Fi 6: the data goes to 0x0034 as
+an aligned dword (FF = leave alone), the address to 0x0030 bits 0-15 with bit 31 set, and the burst bit (0x00A4 bit 19)
+is on. The tool refuses cut A (pre-production) chips, which Realtek powers differently.
 
 ## 4. RTL8188GU / RTL8710BU (`0bda:b711`)
 
@@ -137,25 +175,35 @@ everything was written once, the dongle's own history has no "off" value to retu
 cannot be applied. The CD may also be decided by the Ameba firmware/flash rather than the eFuse. Next step: a
 dump of an 8188GU/8710BU dongle **without** a CD, then diff the reserved bytes.
 
-The eFuse is read through different registers on this chip (`rtl8710b_read_efuse8`: indirect address/data
-registers, not 0x0030), so `rtl-nocd` could not read or write it as it stands.
+The complete dump (the first one stopped at 0x047) has the same 12 entries, with blank space straight after them, so no
+late patch was hidden in the missing part. It adds 8 programmed bytes outside the entries: 0x0EE-0x0EF `F5 E4` and
+0x0F3-0x0F8 `FC 42 50 67 82 FE`. rtl8xxxu reads 0x0F8 as the chip's package type (`FE` = QFN48M_S, the SMIC one). The other seven are
+not named in the driver. The RTL8811CU and
+RTL8192FU dumps have a similar block 0x100 higher, with the same `FC` at 0x1F3, so this looks like Realtek's chip-level
+data; nothing links it to the CD. So entries on this
+chip have room only up to 0x0EE (167 bytes free), not 512.
+
+The eFuse is read through different registers on this chip (`rtl8710b_read_efuse8`: indirect address/data registers,
+not 0x0030). `rtl-nocd` can read it that way (untested on a real one), but has no writer for it.
 
 ## What would settle it
 
 1. **8821C bisection:** a second W69-style dongle, burning **only 0x00C `12` → `10`** (one 3-byte entry,
    `1B 10 00` if 0x00D is `00`). The 8192F result makes this the best single test.
-2. **`experiment ax-boot` on the RTL8832BU** (below).
+2. **The same five bits on an 8832AU, 8832CU or 8851BU.** They hold the same CD values, but `ax-boot` is limited to the
+   RTL8852B until someone has a spare. dubhater has no duplicates of the others, so will not burn them.
 3. **No-CD dumps of the 8832AU, 8832CU and 8851BU**, to know the right "off" values for those chips.
 4. **A no-CD RTL8811CU/8821CU and a no-CD 8188GU dump**, as negative controls.
 
 ## Experiments (`rtl-nocd experiment`): PERMANENT, may brick
 
 Test burns for a volunteer with a dongle they accept losing. Each refuses to run unless the dongle's eFuse is
-exactly in the state the experiment was designed from. Only `ax-late` on an RTL8832BU has been run on real hardware.
+exactly in the state the experiment was designed from. Only `ax-late` and `ax-boot` have been run on real hardware, both on one RTL8832BU.
 
 | Experiment | Chips | Change | Entries burned (from the community dumps) | Result |
 |---|---|---|---|---|
-| `ax-boot` | RTL8852B (8832BU) | 0x005 `01`→`00`, 0x01C `40`→`00`, 0x042 `08`→`00`, 0x070 `26`→`24`, 0x0F5 `26`→`22` | `30 0B 82 00`, `30 3B 00 00`, `30 8D 00 00`, `30 EE 24 80`, `31 EB 48 22` | not run yet |
+| `ax-boot` | RTL8852B (8832BU) | 0x005 `01`→`00`, 0x01C `40`→`00`, 0x042 `08`→`00`, 0x070 `26`→`24`, 0x0F5 `26`→`22` | `30 0B 82 00`, `30 3B 00 00`, `30 8D 00 00`, `30 EE 24 80`, `31 EB 48 22` | **8832BU: CD gone, Wi-Fi works** |
+| `ax-boot` | RTL8922A (8912AU) | the same five bytes | 25 bytes, see 3c | not run yet |
 | `00c` | RTL8821C, RTL8192F | 0x00C `12` → `10` (bit 0x02 off) | Tenda U9 `1B 10 00`; Comfast CF-826F `1B 10 A0` | not run yet |
 | `ax-late` | RTL8852A/C, RTL8851B (8852B: `--undo` only) | 0x48F (8852A: 0x471) back to `FE` | `39 17 C1 FE`; 8852A `38 EE C1 FE` | 8832BU: CD still there |
 

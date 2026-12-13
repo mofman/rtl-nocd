@@ -11,6 +11,10 @@ every register bit it changed (volatile registers only; nothing here can undo an
   morrownr/rtl8852cu-20251113, fofajardo/rtl8851bu, lwfinger/rtl8852au for the 8852A differences).
   efuse_proc_ck refuses to write unless the MAC is powered on; we refuse unless 0x03F0 says the whole system is
   active (MAC_AX_SYS_ACT).
+* rtw89 Wi-Fi 7 (8922A): no source is public. The sequence was read from the disassembly of Realtek's Windows driver
+  (rtwlanu7.sys 5002.24.126.0, SHA-256 1063ea67...071f): proc_write_log_efuse_word_be (0x1404093e0) ->
+  write_hw_efuse_be (0x140409f90), enable/disable_efuse_sw_pwr_cut_be (0x140405c30, 0x140404bb0), cnv_efuse_state_be
+  (0x140404980). Register names are those of Realtek's mac_reg_be.h. Never yet run on a real chip by this tool.
 """
 import time
 
@@ -18,7 +22,9 @@ from .chips import Chip
 from .efuse import EfuseError, EfuseIO
 from .readers import (B_AX_EF_ADDR_MASK, B_AX_EF_ADDR_SHIFT, B_AX_EF_CELL_SEL_MASK, B_AX_EF_RDY,
                       B_AX_ISO_EB2CORE, B_AX_PWC_EV2EF_B14, B_AX_PWC_EV2EF_B15, B_AX_SYSON_DIS_PMCR_AX_WRMSK,
-                      R_AX_EFUSE_CTRL, R_AX_EFUSE_CTRL_1, R_AX_PMC_DBG_CTRL2, R_AX_SYS_ISO_CTRL, AxEfuseReader)
+                      B_BE_EF_ADDR_MASK, B_BE_EF_BURST, CHIP_VER_SHIFT, R_AX_EFUSE_CTRL, R_AX_EFUSE_CTRL_1,
+                      R_AX_PMC_DBG_CTRL2, R_AX_SYS_CFG1, R_AX_SYS_ISO_CTRL, R_BE_EFUSE_CTRL, R_BE_EFUSE_CTRL_1_V1,
+                      R_BE_EFUSE_CTRL_2_V1, AxEfuseReader, BeEfuseReader)
 
 POLL_TIMEOUT_S = 1.0
 UNLOCK_CODE = 0x69
@@ -174,3 +180,77 @@ class AxEfuseWriter:
             if bt & B_AX_BT_DISN_EN:
                 r.write32(R_AX_WL_BT_PWR_CTRL, r.read32(R_AX_WL_BT_PWR_CTRL) | B_AX_BT_DISN_EN)
         return AxEfuseReader(r, self.chip).read(start, len(data))
+
+
+# ---------------------------------------------------------------------------------------------- rtw89 / BE
+
+class BeEfuseWriter(AxEfuseWriter):
+    """Wi-Fi 7. Registers 0x0000, 0x0068, 0x00CC and 0x03F0 work as on the AX chips; the eFuse controller takes the
+    address in 0x0030 bits 0-15 and 4 data bytes in 0x0034, where 0xFF bytes burn nothing."""
+
+    def preflight(self):
+        super().preflight()
+        if (self.r.read32(R_AX_SYS_CFG1) >> CHIP_VER_SHIFT) & 0xF == 0:
+            raise EfuseError("this is a cut A (pre-production) chip, which Realtek programs differently; not supported")
+
+    def _program(self, addr: int, data: bytes):
+        """write_hw_efuse_be: up to 4 bytes at any address, as one or two aligned dwords padded with 0xFF."""
+        r = self.r
+        first = addr & ~3
+        padded = b"\xFF" * (addr - first) + data
+        padded += b"\xFF" * (-len(padded) % 4)
+        for k in range(0, len(padded), 4):
+            dword = int.from_bytes(padded[k:k + 4], "little")
+            if dword == 0xFFFFFFFF:
+                continue
+            r.write32(R_BE_EFUSE_CTRL_1_V1, dword)
+            r.write32(R_BE_EFUSE_CTRL, ((first + k) & B_BE_EF_ADDR_MASK) | (MODE_WRITE << B_AX_EF_MODE_SEL_SHIFT))
+            t0 = time.monotonic()
+            while not r.read32(R_BE_EFUSE_CTRL) & B_AX_EF_RDY:
+                if time.monotonic() - t0 > POLL_TIMEOUT_S:
+                    raise EfuseError(f"eFuse program of 0x{first + k:03X} timed out")
+
+    def write_bytes(self, start: int, data: bytes) -> bytes:
+        """Program one entry inside one power-cut window, 4 bytes and then the rest singly, as
+        proc_write_log_efuse_word_be does (3 header bytes + first value, then the second value). Then read it back."""
+        r = self.r
+        self.preflight()
+        if start < self.chip.phys_start or start + len(data) > self.chip.usable_end:
+            raise EfuseError(f"0x{start:03X}+{len(data)} is outside the writable eFuse area")
+        bt = r.read32(R_AX_WL_BT_PWR_CTRL)
+        cc3 = r.read8(R_AX_PMC_DBG_CTRL2 + 3)
+        cc = r.read8(R_AX_PMC_DBG_CTRL2)
+        iso = r.read16(R_AX_SYS_ISO_CTRL)
+        c2 = r.read32(R_BE_EFUSE_CTRL_2_V1)
+        try:
+            # cnv_efuse_state_be: BT off while the eFuse is in use, then wait for the system to be active
+            if bt & B_AX_BT_DISN_EN:
+                r.write32(R_AX_WL_BT_PWR_CTRL, bt & ~B_AX_BT_DISN_EN)
+            self._wait_act()
+            # enable_efuse_sw_pwr_cut_be(is_write=1)
+            r.write8(R_AX_PMC_DBG_CTRL2 + 3, UNLOCK_CODE)
+            r.write8(R_AX_PMC_DBG_CTRL2, r.read8(R_AX_PMC_DBG_CTRL2) | B_AX_SYSON_DIS_PMCR_AX_WRMSK)
+            r.write16(R_AX_SYS_ISO_CTRL, r.read16(R_AX_SYS_ISO_CTRL) | B_AX_PWC_EV2EF_B14)
+            time.sleep(0.001)
+            r.write16(R_AX_SYS_ISO_CTRL, r.read16(R_AX_SYS_ISO_CTRL) | B_AX_PWC_EV2EF_B15)
+            r.write16(R_AX_SYS_ISO_CTRL, r.read16(R_AX_SYS_ISO_CTRL) & ~B_AX_ISO_EB2CORE)
+            r.write32(R_BE_EFUSE_CTRL_2_V1, r.read32(R_BE_EFUSE_CTRL_2_V1) | B_BE_EF_BURST)
+            self._program(start, data[:4])
+            for k in range(4, len(data)):
+                self._program(start + k, data[k:k + 1])
+        finally:
+            # disable_efuse_sw_pwr_cut_be(is_write=1), putting each bit back as it was
+            cur = r.read16(R_AX_SYS_ISO_CTRL)
+            for bit in (B_AX_ISO_EB2CORE, B_AX_PWC_EV2EF_B15, B_AX_PWC_EV2EF_B14):
+                if bit == B_AX_PWC_EV2EF_B14:
+                    time.sleep(0.001)
+                cur = (cur & ~bit) | (iso & bit)
+                r.write16(R_AX_SYS_ISO_CTRL, cur)
+            r.write8(R_AX_PMC_DBG_CTRL2 + 3, cc3 if cc3 != UNLOCK_CODE else 0x00)
+            r.write8(R_AX_PMC_DBG_CTRL2, (r.read8(R_AX_PMC_DBG_CTRL2) & ~B_AX_SYSON_DIS_PMCR_AX_WRMSK)
+                     | (cc & B_AX_SYSON_DIS_PMCR_AX_WRMSK))
+            r.write32(R_BE_EFUSE_CTRL_2_V1, (r.read32(R_BE_EFUSE_CTRL_2_V1) & ~B_BE_EF_BURST) | (c2 & B_BE_EF_BURST))
+            # cnv_efuse_state_be(IDLE): BT back on if it was
+            if bt & B_AX_BT_DISN_EN:
+                r.write32(R_AX_WL_BT_PWR_CTRL, r.read32(R_AX_WL_BT_PWR_CTRL) | B_AX_BT_DISN_EN)
+        return BeEfuseReader(r, self.chip).read(start, len(data))

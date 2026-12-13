@@ -10,7 +10,7 @@ later entry overrides an earlier one. The first 0xFF header marks the end.
 import time
 from dataclasses import dataclass, field
 
-from .chips import AX, Chip
+from .chips import AX, BE, Chip
 
 # Registers (halmac_reg2.h / halmac_bit2.h)
 REG_EFUSE_CTRL = 0x0030          # bit 31 EF_FLAG, bits 8-17 address, bits 0-7 data
@@ -128,9 +128,9 @@ def late_entries(dec: "Decoded") -> dict:
 
 
 def decode(phys: bytes, chip: Chip) -> Decoded:
-    """Decode the physical map as eeprom_parser_88xx does (or rtw89, for Wi-Fi 6 chips)."""
-    if chip.family == AX:
-        return decode_ax(phys, chip)
+    """Decode the physical map as eeprom_parser_88xx does (or rtw89, for Wi-Fi 6 and 7 chips)."""
+    if chip.family in (AX, BE):
+        return decode_rtw89(phys, chip)
     logical = bytearray([0xFF]) * chip.logical_size
     entries = []
     i = 0
@@ -174,22 +174,35 @@ def decode(phys: bytes, chip: Chip) -> Decoded:
         entries.append(e)
 
 
-def decode_ax(phys: bytes, chip: Chip) -> Decoded:
+def rtw89_header(chip: Chip, block: int, word_en: int) -> bytes:
+    """The entry header Realtek's tools write: 2 bytes on Wi-Fi 6, 3 on Wi-Fi 7 (block = logical address >> 3)."""
+    if chip.family == AX:
+        return bytes([0x30 | (block >> 4), ((block & 0x0F) << 4) | word_en])
+    # rtw89 efuse_be.c: bits 23-20 constant 3, 19-17 page, 16-4 block within the page, 3-0 word mask
+    page, blk = block >> 13, block & 0x1FFF
+    return ((0x3 << 20) | (page << 17) | (blk << 4) | word_en).to_bytes(3, "big")
+
+
+def decode_rtw89(phys: bytes, chip: Chip) -> Decoded:
     """rtw89 rtw89_dump_logical_efuse_map: entries start after chip.phys_start security bytes; each has a 2-byte
-    header, block = (h1 & 0x0F) << 4 | h2 >> 4, word mask = h2 & 0x0F; a header with either byte 0xFF ends it."""
+    header, block = (h1 & 0x0F) << 4 | h2 >> 4, word mask = h2 & 0x0F; a header with either byte 0xFF ends it.
+    Wi-Fi 7 (rtw89_eeprom_parser_be): the same with the 3-byte header of rtw89_header()."""
+    hlen = 2 if chip.family == AX else 3
     logical = bytearray([0xFF]) * chip.logical_size
     entries = []
     i = chip.phys_start
     limit = chip.usable_end
     while True:
-        if i + 1 >= min(len(phys), limit):
+        if i + hlen - 1 >= min(len(phys), limit):
             return Decoded(entries, i, logical, False, "ran off the end of the physical map")
-        h1, h2 = phys[i], phys[i + 1]
-        if h1 == 0xFF or h2 == 0xFF:
+        hdr = bytes(phys[i:i + hlen])
+        if 0xFF in hdr:
             return Decoded(entries, i, logical, True)
         start = i
-        e = Entry(len(entries) + 1, start, bytes([h1, h2]), ((h1 & 0x0F) << 4) | (h2 >> 4), h2 & 0x0F)
-        i += 2
+        v = int.from_bytes(hdr, "big")
+        block = (v >> 4) & 0xFF if hlen == 2 else (((v >> 17) & 7) << 13) | ((v >> 4) & 0x1FFF)
+        e = Entry(len(entries) + 1, start, hdr, block, v & 0x0F)
+        i += hlen
         for w in range(4):
             if (e.word_en >> w) & 1:
                 continue
