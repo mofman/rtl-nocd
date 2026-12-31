@@ -31,7 +31,7 @@ def dump(name):
 # --------------------------------------------------------------------------- what is chosen for each dump
 
 EXPECTED = {
-    "tenda-u9.json": (MATCH, "8821c-factory", LIKELY),
+    "tenda-u9.json": (MATCH, "ac-boot", LIKELY),
     "RTL8821CU-no-cd.json": (NO_PATCH, "", ""),
     "noname.600M.Wireless.USB.Adapter_RTL8811CU_without.CD_report.json": (NO_PATCH, "", ""),
     "comfast-cf-826f.json": (UNKNOWN, "", ""),
@@ -68,7 +68,7 @@ def test_every_dump_has_an_expectation():
 
 def test_w69_is_confirmed(before, after):
     st = choose(decode(before, RTL8821C), RTL8821C)
-    assert (st.status, st.name, st.confidence) == (MATCH, "8821c-late", CONFIRMED)
+    assert (st.status, st.name, st.confidence) == (MATCH, "ac-boot", CONFIRMED)
     assert choose(decode(after, RTL8821C), RTL8821C).status == ALREADY_FIXED
 
 
@@ -160,7 +160,7 @@ def test_fix_8821c_factory_pattern(device):
     lg = decode(bytes(chip.efuse), RTL8821C).logical
     assert (lg[0x006], lg[0x008], lg[0x00C]) == (0x21, 0x6E, 0x10)
     st = choose(decode(bytes(chip.efuse), RTL8821C), RTL8821C)
-    assert (st.status, st.name) == (ALREADY_FIXED, "8821c-factory")
+    assert (st.status, st.name, st.confidence) == (ALREADY_FIXED, "ac-boot", LIKELY)
 
 
 def test_fix_on_ax_does_not_detach_the_driver(device, monkeypatch):

@@ -79,7 +79,7 @@ The unbranded 600M RTL8811CU (`0bda:c811`, the Tenda's ID) went straight to Wi-F
 Tenda's would be with the three CD bits cleared. Everything else that differs from the Tenda is calibration
 (TX power 0x022–0x045, 0x0B9–0x0BA, 0x0C1, 0x1A0).
 
-**The tool now does this: `fix` strategy `8821c-factory` (LIKELY, needs `--unproven`).** It applies when 0x006,
+**The tool now does this: `fix` strategy `ac-boot`, the same as for the W69, rated LIKELY here (needs `--unproven`).** It applies when 0x006,
 0x008 and 0x00C hold `31 6F 12`, nothing in 0x000–0x00F was ever rewritten, and the rest of the block is the one
 every RTL8821C seen has (0x00B may differ). It burns the same 8 bytes as the W69 fix (`07 21 00`,
 `1A 6E 04 10 00`). Nobody has tried it on a Tenda U9 yet.
@@ -260,7 +260,7 @@ not 0x0030). `rtl-nocd` can read it that way (untested on a real one), but has n
 ## What would settle it
 
 1. **A `fix --unproven` result on any LIKELY chip**: an RTL8832AU, RTL8832CU or RTL8851BU, or a Tenda U9
-   (`8821c-factory`). One good result moves that chip to CONFIRMED. A TP-Link TX20U needs no `--unproven`.
+   (`ac-boot`). One good result moves that chip to CONFIRMED. A TP-Link TX20U needs no `--unproven`.
 2. **No-CD dumps of the RTL8832CU, RTL8851BU and RTL8912AU**, to check the "off" values on those chips
    (the RTL8832AU's is in: 3b-2).
 3. **A no-CD RTL8188GU dump**, and a no-CD RTL8192FU, to find any pattern on those chips. (The RTL8821C has two

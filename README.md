@@ -43,7 +43,14 @@ with, and the dongle starts straight as Wi-Fi.
 
 ## Supported chips
 
-`check` chooses the fix by itself, from the chip and what its eFuse holds. Each fix has a confidence level:
+There are two fixes, one per chip generation, and `check` chooses by itself. Each sets the bytes that switch the
+CD on to the values that dongles without a CD hold:
+
+- **`ac-boot`** (Wi-Fi 5, RTL8821C): 0x006, 0x008, 0x00C to `21 6E 10`.
+- **`ax-boot`** (Wi-Fi 6 and 7): the five power-on bytes 0x005, 0x01C, 0x042, 0x070, 0x0F5 to the no-CD values.
+  On the RTL8852A, 0x01C is left at `40`, because that is what the no-CD RTL8832AU holds there.
+
+How sure we are depends on the chip, and on the dongle's own history:
 
 - **confirmed:** the fix removed the CD on a real dongle with this chip. `fix` burns it.
 - **likely:** strong evidence from dumps, but never burned on this chip. `fix` needs `--unproven`.
@@ -52,10 +59,9 @@ with, and the dongle starts straight as Wi-Fi.
 
 | Chip | Sold as | Fix | Confidence | What it burns | Evidence |
 |---|---|---|---|---|---|
-| RTL8821C | RTL8821CU, RTL8811CU | `8821c-late` | confirmed | 0x006, 0x008, 0x00C back to this dongle's own earlier values | W69: the maker's late patch reversed; several dongles fixed with `rtl-nocd fix`, start as Wi-Fi |
-| RTL8821C | RTL8821CU, RTL8811CU | `8821c-factory` | likely | the same bytes to `21 6E 10`, when the CD bits were written at the factory | Two factory no-CD dongles hold exactly these values; the burn is the W69's, byte for byte |
+| RTL8821C (Wi-Fi 5) | RTL8821CU, RTL8811CU | `ac-boot` | **confirmed** if the CD was a late patch; likely if set at the factory | 0x006, 0x008, 0x00C to `21 6E 10` | W69: several dongles fixed with `rtl-nocd fix`. Two factory no-CD dongles hold the same values |
 | RTL8852B | RTL8832BU, RTL8852BU | `ax-boot` | **confirmed** | five power-on bytes (0x005, 0x01C, 0x042, 0x070, 0x0F5) to the no-CD values | Unbranded AX1800: CD gone, Wi-Fi works. Values from the no-CD Brostrend AX4L |
-| RTL8852A | RTL8832AU, RTL8852AU | `ax-boot` | likely | four of them (0x01C left alone) | The no-CD EDUP AX1696 runs with these four values and with 0x01C as it is |
+| RTL8852A | RTL8832AU, RTL8852AU | `ax-boot` | likely | the same, but 0x01C stays `40` (its no-CD value on this chip) | The no-CD EDUP AX1696 runs with these four values and with 0x01C as it is |
 | RTL8852C | RTL8832CU, RTL8852CU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8832CU dongles seen; no no-CD one seen |
 | RTL8851B | RTL8851BU, RTL8831BU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8851BU dongles seen; no no-CD one seen |
 | RTL8922A (Wi-Fi 7) | RTL8912AU, RTL8922AU | `ax-boot` | untested | the five bytes | Same CD values; this tool's Wi-Fi 7 write path has never run on a real chip |
@@ -74,8 +80,8 @@ fail if it is out of date. Details are in [docs/community-dumps.md](docs/communi
 <!-- dumps-table:start -->
 | Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
 |---|---|---|---|---|---|---|
-| JAPOO W69 (board YH-3) | RTL8821CU/RTL8811CU | `0bda:c820` | yes | ALREADY-FIXED | `8821c-late` (confirmed) | **Fixed** on several dongles with `rtl-nocd fix`: starts as Wi-Fi |
-| Tenda U9 | RTL8821CU/RTL8811CU | `0bda:c811` | yes | MATCH | `8821c-factory` (likely) |  |
+| JAPOO W69 (board YH-3) | RTL8821CU/RTL8811CU | `0bda:c820` | yes | ALREADY-FIXED | `ac-boot` (confirmed) | **Fixed** on several dongles with `rtl-nocd fix`: starts as Wi-Fi |
+| Tenda U9 | RTL8821CU/RTL8811CU | `0bda:c811` | yes | MATCH | `ac-boot` (likely) |  |
 | Unbranded RTL8821CU | RTL8821CU/RTL8811CU | `0bda:c820` | no | NO-PATCH | nothing to do |  |
 | Unbranded 600M | RTL8821CU/RTL8811CU | `0bda:c811` | no | NO-PATCH | nothing to do |  |
 | Comfast CF-826F | RTL8192FU | `0bda:f192` | yes | UNKNOWN | none known | Late patch 0x00C 10 -> 12; no writer for this chip |
@@ -191,7 +197,7 @@ Changed after first programming (later eFuse entries override earlier ones):
   0x008  first 6E (#7 @0x02F)  ->  6F (#25 @0x0AA) [+01]  ->  6E (#27 @0x0B2) [-01]   <- CD signature byte
   0x00C  first 10 (#7 @0x033)  ->  12 (#25 @0x0AC) [+02]  ->  10 (#27 @0x0B4) [-02]   <- CD signature byte
 Verdict: ALREADY-FIXED: the late patch is in the history and has already been reversed
-Fix:     8821c-late, CONFIRMED: the same three bits were cleared on a W69 RTL8821CU ...
+Fix:     ac-boot, CONFIRMED: the same three bits were cleared on a W69 RTL8821CU ...
 ```
 
 Here entries #24/#25 are the dongle maker's late patch (CD on), and #26/#27 are the fix (CD off). Add `-v` to
