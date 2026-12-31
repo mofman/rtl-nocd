@@ -2,12 +2,12 @@
 
 # rtl-nocd
 
-**Turn off the driver-free virtual CD of a Realtek RTL8821CU / RTL8811CU USB Wi-Fi dongle, permanently.**
+**Turn off the driver-free virtual CD of Realtek USB Wi-Fi dongles, permanently.**
 
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg?logo=python&logoColor=white)](pyproject.toml)
 [![Hosts](https://img.shields.io/badge/hosts-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#install)
-[![Chip](https://img.shields.io/badge/chip-RTL8821CU-orange.svg)](#verified-dongles)
-[![Status](https://img.shields.io/badge/writes-experimental-red.svg)](#status)
+[![Chips](https://img.shields.io/badge/chips-RTL8821CU%20%7C%20RTL8832AU%2FBU%2FCU%20%7C%20RTL8851BU%20%7C%20RTL8912AU-orange.svg)](#supported-chips)
+[![Status](https://img.shields.io/badge/writes-experimental-red.svg)](#supported-chips)
 [![License](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-donate-yellow.svg?logo=buymeacoffee)](https://buymeacoffee.com/mofman)
 
@@ -15,59 +15,92 @@
 
 > [!WARNING]
 > **`fix` and `undo` can brick your dongle, permanently.** They burn the chip's eFuse, which can never be
-> erased. If anything goes wrong while bytes 0x000–0x00F are being written, the dongle may stop showing up on
-> USB at all, and then it can never be read, repaired or written again. Examples: a bad value, a write that
-> only partly takes, the dongle being unplugged, or a USB error.
+> erased. The bytes they change are read by the chip at power-on. If anything goes wrong while they are being
+> written, the dongle may stop showing up on USB at all, and then it can never be read, repaired or written
+> again. Examples: a bad value, a write that only partly takes, the dongle being unplugged, or a USB error.
 >
-> **This code has NOT been fully tested.**
-> - **Reading** (`list`, `check`, `dump`) has been checked against one real dongle.
-> - **Writing** has been done once on real hardware, on the W69. That burn went through Realtek's driver in its
->   factory test mode, from a Linux VM, and wrote the same 8 bytes at the same offset that this tool plans. The
->   driver ran the same register sequence that `rtl_nocd/efuse.py` copies from it. This tool's own Python
->   version of that sequence, sent straight over USB, has only been tested against a simulated chip. `fix` has
->   not yet burned a real dongle. (The separate Wi-Fi 6 `experiment` writer has, on one RTL8832BU.)
-> - **`fix` knows only one dongle model** (the W69 below).
+> **This code has NOT been fully tested.** Two fixes have been confirmed on real dongles:
+> - **RTL8821CU** (W69): `rtl-nocd fix` has been run by several people, and their dongles start as Wi-Fi.
+> - **RTL8832BU** (unbranded AX1800): one dongle, through this tool's own Wi-Fi 6 write path.
+>
+> Everything else is inferred from eFuse dumps, and `fix` refuses it unless you add `--unproven`
+> ([Supported chips](#supported-chips)).
 >
 > Use it only on a dongle you can afford to lose. Run `check` and `fix --dry-run` first, and read what they
 > say. There is no warranty, and you use it entirely at your own risk (see the [licence](LICENSE)).
 
 Many cheap dongles first appear as a CD drive (`0bda:1a2b`, "Realtek DISK") that holds Windows drivers. They
-become Wi-Fi (`0bda:c820` and similar) only after the CD is ejected. On Linux, embedded systems and car head
-units that means `usb_modeswitch` or an eject at every plug-in.
+become Wi-Fi (`0bda:c820`, `0bda:b832` and similar) only after the CD is ejected. On Linux, embedded systems
+and car head units, that means `usb_modeswitch` or an eject at every plug-in.
 
-On at least one such dongle, the dongle maker turned the CD on after factory programming by adding three bits
-to the chip's eFuse. This tool looks for that exact pattern. If it finds it, it sets those bytes back to the
-values the dongle's own eFuse shows they held before. The dongle then starts straight as Wi-Fi.
+The CD is switched on by a few bits in the chip's eFuse, which the dongle maker sets. This tool reads the eFuse
+and recognises which chip and which pattern it has. It then burns the values that a dongle without the CD runs
+with, and the dongle starts straight as Wi-Fi.
 
 - Pure Python. Works on macOS, Linux and Windows. No driver, no Docker, no VM.
-- `check` and `dump` only read.
+- `list`, `check` and `dump` only read.
 - `fix` and `undo` write the eFuse, which is **permanent**. They refuse to run unless every guard passes (below).
 
-## Status
+## Supported chips
 
-| | |
-|---|---|
-| Pattern | Found on one dongle: W69 / board `YH-3`, RTL8821CU, sold as [JAPOO on Amazon UK](https://www.amazon.co.uk/JAPOO-RTL8821CU-Wireless-Adapter-Supports-600M-Antennae/dp/B0F7RVSXRW?th=1). Fixed there through Realtek's driver; it now enumerates as `802.11ac NIC`. |
-| This tool's reads | Checked against that dongle: the physical map matches the driver's dump byte for byte. |
-| This tool's writes | **Experimental.** The register sequence is ported from Realtek's halmac driver and tested against a simulated chip. The planned bytes equal what the driver burned. A real write through this tool has not been done yet. |
-| Other dongles | Unknown; see [Verified dongles](#verified-dongles). Please send a report, whether it matches or not. |
+`check` chooses the fix by itself, from the chip and what its eFuse holds. Each fix has a confidence level:
 
-## Verified dongles
+- **confirmed:** the fix removed the CD on a real dongle with this chip. `fix` burns it.
+- **likely:** strong evidence from dumps, but never burned on this chip. `fix` needs `--unproven`.
+- **untested:** the change, or this tool's way of writing it, has never been used on this chip. `fix` needs
+  `--unproven`.
 
-Only dongles whose eFuse has actually been read are listed. "Result" is what happened after a power cycle.
+| Chip | Sold as | Fix | Confidence | What it burns | Evidence |
+|---|---|---|---|---|---|
+| RTL8821C | RTL8821CU, RTL8811CU | `8821c-late` | confirmed | 0x006, 0x008, 0x00C back to this dongle's own earlier values | W69: the maker's late patch reversed; several dongles fixed with `rtl-nocd fix`, start as Wi-Fi |
+| RTL8821C | RTL8821CU, RTL8811CU | `8821c-factory` | likely | the same bytes to `21 6E 10`, when the CD bits were written at the factory | Two factory no-CD dongles hold exactly these values; the burn is the W69's, byte for byte |
+| RTL8852B | RTL8832BU, RTL8852BU | `ax-boot` | **confirmed** | five power-on bytes (0x005, 0x01C, 0x042, 0x070, 0x0F5) to the no-CD values | Unbranded AX1800: CD gone, Wi-Fi works. Values from the no-CD Brostrend AX4L |
+| RTL8852A | RTL8832AU, RTL8852AU | `ax-boot` | likely | four of them (0x01C left alone) | The no-CD EDUP AX1696 runs with these four values and with 0x01C as it is |
+| RTL8852C | RTL8832CU, RTL8852CU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8832CU dongles seen; no no-CD one seen |
+| RTL8851B | RTL8851BU, RTL8831BU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8851BU dongles seen; no no-CD one seen |
+| RTL8922A (Wi-Fi 7) | RTL8912AU, RTL8922AU | `ax-boot` | untested | the five bytes | Same CD values; this tool's Wi-Fi 7 write path has never run on a real chip |
+| RTL8192F | RTL8192FU | none | read only | | One dongle seen: a late patch of one bit; no writer |
+| RTL8710B | RTL8188GU, RTL8710BU | none | read only | | One dongle seen, no pattern found yet |
 
-| Brand / seller | Model | Board marking | Chip | USB ID: CD → Wi-Fi | Verdict before | Fixed with | Result | Date |
-|---|---|---|---|---|---|---|---|---|
-| JAPOO (no-name W69) | [W69 600 Mbps dual-band (Amazon UK, B0F7RVSXRW)](https://www.amazon.co.uk/JAPOO-RTL8821CU-Wireless-Adapter-Supports-600M-Antennae/dp/B0F7RVSXRW?th=1) | `YH-3` | RTL8821CU (chip ID 0x09), 25Q64 SPI flash | `0bda:1a2b` → `0bda:c820` | `MATCH` | Realtek driver, MP mode | Starts as `802.11ac NIC`, no CD | 2026-11-22 |
-| Unbranded AX1800 (tested by dubhater) | – | – | RTL8832BU | `0bda:1a2b` → `0bda:b832` | `UNKNOWN` | `experiment ax-boot`, after `ax-late` | Starts as Wi-Fi, no CD; Wi-Fi works | 2026-12-13 |
+A fix moves up to **confirmed** when someone reports that it worked on a real dongle. If you try an `--unproven`
+fix, please report the result whichever way it went.
+
+## Dongles analysed
+
+Every dongle whose eFuse has been read. The verdict and fix columns are what `check` says about the latest dump
+of that dongle today. The table is generated from `community-dumps/` by `tools/dump_table.py`, and the tests
+fail if it is out of date. Details are in [docs/community-dumps.md](docs/community-dumps.md).
+
+<!-- dumps-table:start -->
+| Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
+|---|---|---|---|---|---|---|
+| JAPOO W69 (board YH-3) | RTL8821CU/RTL8811CU | `0bda:c820` | yes | ALREADY-FIXED | `8821c-late` (confirmed) | **Fixed** on several dongles with `rtl-nocd fix`: starts as Wi-Fi |
+| Tenda U9 | RTL8821CU/RTL8811CU | `0bda:c811` | yes | MATCH | `8821c-factory` (likely) |  |
+| Unbranded RTL8821CU | RTL8821CU/RTL8811CU | `0bda:c820` | no | NO-PATCH | nothing to do |  |
+| Unbranded 600M | RTL8821CU/RTL8811CU | `0bda:c811` | no | NO-PATCH | nothing to do |  |
+| Comfast CF-826F | RTL8192FU | `0bda:f192` | yes | UNKNOWN | none known | Late patch 0x00C 10 -> 12; no writer for this chip |
+| Unbranded "WiFi4 free driver" | RTL8188GU/RTL8710BU | `0bda:b711` | yes | UNKNOWN | none known |  |
+| Tenda U18 | RTL8852AU/RTL8832AU |  | yes | MATCH | `ax-boot` (likely) |  |
+| EDUP EP-AX1696 | RTL8852AU/RTL8832AU | `0bda:8832` | no | NO-PATCH | nothing to do |  |
+| Unbranded AX1800 | RTL8852BU/RTL8832BU | `0bda:b832` | yes | ALREADY-FIXED | `ax-boot` (confirmed) | **Fixed** 2026-12-13 (`experiment ax-boot`): starts as Wi-Fi, Wi-Fi works |
+| TP-Link TX20U | RTL8852BU/RTL8832BU | `35bc:0100` | yes | MATCH | `ax-boot` (confirmed) | Own USB IDs: found by default, or `--vid` |
+| Brostrend AX4L | RTL8852BU/RTL8832BU |  | no | NO-PATCH | nothing to do | Source of the ax-boot values |
+| Brostrend AX8 | RTL8852CU/RTL8832CU |  | yes | MATCH | `ax-boot` (likely) |  |
+| Unbranded WiFi 6E AX5400 | RTL8852CU/RTL8832CU | `0bda:c832` | yes | MATCH | `ax-boot` (likely) |  |
+| Unbranded RTL8851BU | RTL8851BU/RTL8831BU |  | yes | MATCH | `ax-boot` (likely) |  |
+| TP-Link TX10UB | RTL8851BU/RTL8831BU | `3625:010b` | yes | MATCH | `ax-boot` (likely) | Own USB IDs: found by default, or `--vid` |
+| EDUP EP-BE1703S | RTL8922AU/RTL8912AU | `0bda:8912` | yes | MATCH | `ax-boot` (untested) |  |
+| Unbranded RTL8912AU | RTL8922AU/RTL8912AU |  | ? | MATCH | `ax-boot` (untested) |  |
+<!-- dumps-table:end -->
 
 To add a dongle, open an issue with:
-- `rtl-nocd dump -o report.json`;
-- the brand, model and seller;
+- `rtl-nocd dump -o report.json` (from Wi-Fi mode if you can);
+- the brand, model and seller, and whether it showed a CD when new;
 - a photo of the board marking, if you can see it;
-- the result after `fix`: unplug, plug in again, then run `rtl-nocd list`.
+- after a `fix`: unplug, plug in again, then `rtl-nocd list`, and whether Wi-Fi works.
 
-Dongles with `NO-PATCH` or `UNKNOWN` are wanted too. They are listed once they're understood.
+**Dumps from dongles that were sold without a CD are just as useful**, especially an RTL8832CU, RTL8851BU or
+RTL8912AU: they would show the "off" values for those chips.
 
 ## Install
 
@@ -77,11 +110,10 @@ pip install git+https://github.com/mofman/rtl-nocd      # or: pip install .   fr
 
 This pulls in `pyusb` and `libusb-package`, which bundles libusb. Nothing else is needed on macOS or Linux.
 
-- **Linux:** run with `sudo`, or add a udev rule for `0bda`. A kernel Wi-Fi driver (`rtw88_8821cu`, `8821cu`) may
-  be bound; reading is fine, and `fix` detaches it first.
+- **Linux:** run with `sudo`, or add a udev rule for the dongle's USB vendor ID (`0bda` for most).
 - **Windows:** Windows has no generic USB access. Use [Zadig](https://zadig.akeo.ie) to install the **WinUSB**
-  driver for the dongle in Wi-Fi mode (`0bda:c820`). Afterwards, put the Realtek driver back from Device
-  Manager.
+  driver for the dongle in Wi-Fi mode. Afterwards, put the Realtek driver back from Device Manager. (A Wi-Fi 6
+  or 7 dongle needs its own driver to be running while `fix` writes, so use Linux for those.)
 
 ## Run from source
 
@@ -105,7 +137,7 @@ pip install pyusb libusb-package
 python3 -m rtl_nocd check
 ```
 
-Tests (no dongle needed; they use a real eFuse map and a simulated chip):
+Tests (no dongle needed; they use real eFuse maps and simulated chips):
 
 ```bash
 .venv/bin/pip install -e '.[test]'
@@ -117,12 +149,13 @@ On Linux, `sudo rtl-nocd` will not find the venv's copy, so use `sudo .venv/bin/
 ## Use
 
 ```bash
-rtl-nocd list                 # dongles found, their mode, chip and CD flag
-rtl-nocd check                # read only: is the known pattern there?
-rtl-nocd fix --dry-run        # show exactly which bytes would be burned
-rtl-nocd fix                  # burn (asks you to type BURN-xxxx, the last 4 digits of the MAC)
-rtl-nocd undo                 # bring the CD back (burns the patch again)
-rtl-nocd dump -o report.json  # full report, MAC redacted
+rtl-nocd list                    # dongles found, their mode and chip
+rtl-nocd check                   # read only: which pattern, which fix, how well proven
+rtl-nocd fix --dry-run           # show exactly which bytes would be burned
+rtl-nocd fix                     # burn a confirmed fix (asks you to type BURN-xxxx, from the MAC)
+rtl-nocd fix --unproven          # burn a likely/untested fix (asks for EXPERIMENT-xxxx)
+rtl-nocd undo                    # bring the CD back (burns newer entries with the old values)
+rtl-nocd dump -o report.json     # full report, MAC redacted
 ```
 
 `check` and `dump` work in either mode. `fix` and `undo` need the dongle in **Wi-Fi mode**, so eject the CD
@@ -131,8 +164,19 @@ first:
 - Windows: eject the drive in Explorer.
 - Linux: `eject /dev/srN` or `usb_modeswitch`.
 
-Every command except `list` also takes `--file report.json` (or a driver `efuse_get realraw` dump) to work
-offline.
+**Wi-Fi 6 and 7 dongles** must also be powered on by their driver while `fix` writes. This is what Realtek's
+own driver requires, and the tool checks it. On Linux: load rtw89 (or the vendor driver), then
+`ip link set <iface> up` and `iw dev <iface> set power_save off`. Run `fix` with the driver still bound. The
+RTL8821C is the other way round: `fix` detaches its driver first.
+
+**Finding the dongle.** By default the tool looks for Realtek's vendor ID `0bda` with a known product ID, and
+for re-branded IDs it knows (TP-Link TX10UB `3625:010b`, TX20U `35bc:0100`). Some makers burn their own USB IDs
+into the eFuse. For one the tool does not know, give `--vid` (and `--pid`) from `lsusb`, and `--chip` if the
+tool cannot tell the chip from them. In CD mode every dongle shows `0bda:1a2b`, and only the RTL8821C and
+RTL8192F can be told apart by register. For the others, eject the CD first or give `--chip 8852b` (etc.).
+
+Every command except `list` also takes `--file report.json` to work offline. It also reads a driver
+`efuse_get realraw` dump, or an rtw89 or rtl8xxxu dmesg eFuse dump.
 
 ### Reading the report
 
@@ -146,108 +190,96 @@ Changed after first programming (later eFuse entries override earlier ones):
   0x006  first 21 (#6 @0x02C)  ->  31 (#24 @0x0A7) [+10]  ->  21 (#26 @0x0AF) [-10]   <- CD signature byte
   0x008  first 6E (#7 @0x02F)  ->  6F (#25 @0x0AA) [+01]  ->  6E (#27 @0x0B2) [-01]   <- CD signature byte
   0x00C  first 10 (#7 @0x033)  ->  12 (#25 @0x0AC) [+02]  ->  10 (#27 @0x0B4) [-02]   <- CD signature byte
+Verdict: ALREADY-FIXED: the late patch is in the history and has already been reversed
+Fix:     8821c-late, CONFIRMED: the same three bits were cleared on a W69 RTL8821CU ...
 ```
 
 Here entries #24/#25 are the dongle maker's late patch (CD on), and #26/#27 are the fix (CD off). Add `-v` to
 list every entry, with the late ones marked `*`.
 
-`dump` puts the same information in the JSON as `changed_after_first_programming` and `late_entries`. That makes
-it easy to compare dongles: a different maker might patch other bytes, and those bytes would show up here.
-MAC bytes are shown as `xx`, or zeroed in the JSON, unless you pass `--keep-mac`.
-
-Verdicts:
+`dump` puts the same information in the JSON, with `fix_strategy` and `fix_confidence`. MAC bytes are shown
+as `xx`, or zeroed in the JSON, unless you pass `--keep-mac`.
 
 | Verdict | Meaning |
 |---|---|
-| `MATCH` | The late patch is there; `fix` can reverse it |
-| `ALREADY-FIXED` | The patch is in the history and already reversed; `undo` can bring the CD back |
-| `NO-PATCH` | The CD bits were never set; this dongle starts some other way (or has no CD) |
+| `MATCH` | The CD pattern is there; `Fix:` says what `fix` would burn and how well it is proven |
+| `ALREADY-FIXED` | The fix is in the history; `undo` can bring the CD back |
+| `NO-PATCH` | The CD values are not set and never were: probably no virtual CD |
 | `UNKNOWN` | Anything else. Nothing will be burned. Please send `rtl-nocd dump -o report.json` |
 
 ## How it works
 
-The chip's ROM reads the eFuse at power-on. Bytes 0x000–0x00F of the logical map are chip settings.
+The physical eFuse is append-only, and later entries override earlier ones. Every fix therefore adds a few
+small entries at the end. They have the same form that Realtek's own factory tool writes for that chip.
 
-On the W69 dongle, the factory programming wrote `0x006=21`, `0x008=6E` and `0x00C=10`. Two later entries changed
-them to `31`, `6F` and `12`, adding one bit to each. With those bits set, the ROM runs a USB CD emulator from the
-dongle's SPI flash and shows `0bda:1a2b`. With the factory values, it skips the flash and starts as Wi-Fi.
-
-Which of the three bits is the switch is not known; all three are set back together. Realtek's documents for
-this are partner-only, so the meaning is inferred from the result.
-
-The physical eFuse is append-only, and later entries override earlier ones. The fix therefore adds two small
-entries (8 bytes) at the end, the same ones Realtek's factory tool would write:
+**RTL8821C.** Bytes 0x000-0x00F are chip settings that the ROM reads at power-on. On the W69 the factory wrote
+`0x006=21`, `0x008=6E`, `0x00C=10`, and two later entries added one bit to each (`31`, `6F`, `12`). With those
+bits set, the ROM runs a USB CD emulator from the dongle's SPI flash. With the factory values it starts as
+Wi-Fi. It is not known which of the three bits is the switch, so all three always change together; no dongle has
+been seen with only some of them set. The fix is two entries (8 bytes):
 
 ```
 07 21 00          block 0, word 3      -> 0x006 = 21
 1A 6E 04 10 00    block 1, words 0, 2  -> 0x008 = 6E, 0x00C = 10
 ```
 
-The eFuse is read and written through the chip's eFuse controller registers, using the same USB vendor
-request (0x05) as Realtek's drivers:
+**Wi-Fi 6 and 7 (rtw89 chips).** The low eFuse bytes hold power-on defaults for the registers at the same
+addresses. All eight dongles known to have the CD, across five chips, set the same five. Realtek's register
+headers name them:
 
-- **Read:** write the address to `0x0030` and poll bit 31.
-- **Write:** write the unlock code `0x69` to `0x00CF`, enable the 2.5 V LDO (`0x0037` bit 7), write the address
-  and data to `0x0030` with bit 31 set, and poll until bit 31 clears.
+| eFuse byte | CD | no CD | Register bit |
+|---|---|---|---|
+| 0x005 | `01` | `00` | `APFN_ONMAC` |
+| 0x01C | `40` | `00` | `R_DIS_PRST` (also `40` on the no-CD RTL8832AU) |
+| 0x042 | `08` | `00` | `BOOT_MODE` |
+| 0x070 | `26` | `24` | `RES_USB_MASS_STORAGE_DESC` |
+| 0x0F5 | `26` | `22` | `AUTO_WLPON` |
 
-See `rtl_nocd/efuse.py`; it follows `halmac_efuse_88xx.c`.
+`ax-boot` writes one 4-byte entry per byte, e.g. `30 8D 00 00` for 0x042 (5 bytes each on Wi-Fi 7). They are
+written one at a time, and each is read back before the next. If it stops part-way, run `fix` again: it sees
+the bytes already done and burns only the rest.
+
+The eFuse is read and written through the chip's eFuse controller registers, with the same USB vendor request
+(0x05) as Realtek's drivers. The sequences are in `rtl_nocd/efuse.py` (RTL8821C, from `halmac_efuse_88xx.c`)
+and `rtl_nocd/readers.py` / `rtl_nocd/writers.py` (Wi-Fi 6 from Realtek's `mac_ax` code; Wi-Fi 7 from Realtek's
+Windows driver). The fixes are chosen in `rtl_nocd/strategies.py`.
 
 ## Guards
 
 `fix` and `undo` burn nothing unless all of these hold:
 
-1. The chip ID (register `0x00FC`) is RTL8821C.
+1. The chip is identified: by register `0x00FC` for the RTL8821C, which `--chip` cannot override. Others are
+   identified by USB ID or `--chip`.
 2. Two full eFuse reads agree, and the map decodes cleanly to its end marker.
-3. The verdict is `MATCH` for `fix`, or `ALREADY-FIXED` for `undo`.
-   - The values written back are ones that this dongle's own eFuse history already holds.
-   - No other byte of 0x000–0x00F was changed late.
-4. The new entries touch only the two signature words. The space after the last entry is blank, and at least
-   16 bytes stay free.
-5. Simulating the burn gives exactly the intended logical map, with no other byte changed.
-6. A backup of the full eFuse, MAC included, is saved to `rtl-nocd-backups/`.
-7. The eFuse controller is idle and the programming LDO responds.
-8. You type `BURN-` plus the last 4 hex digits of the dongle's MAC.
+3. A fix applies: the verdict is `MATCH` for `fix`, or `ALREADY-FIXED` for `undo`. Every byte must hold exactly
+   a value seen on CD dongles, and its partner byte in the same word the value seen with it.
+4. The fix is **confirmed** for this chip, or you gave `--unproven`.
+5. The new entries touch only the fix's own words. The space after the last entry is blank, and at least 16
+   bytes stay free.
+6. Simulating the burn gives exactly the intended logical map, with no other byte changed.
+7. A backup of the full eFuse, MAC included, is saved to `rtl-nocd-backups/`.
+8. Preflight passes: the eFuse controller is idle, and the programming supply (RTL8821C) or the chip's power-on
+   state (Wi-Fi 6/7) is right.
+9. You type `BURN-` (confirmed) or `EXPERIMENT-` (`--unproven`) plus the last 4 hex digits of the MAC.
 
-Then each byte is written and read back. The tool stops at the first mismatch and ignores Ctrl-C during the
-write. Finally the whole map is re-read and compared.
+Then each piece is written and read back, and the tool stops at the first mismatch. Ctrl-C is ignored during
+the write. Finally the whole map is re-read and compared.
 
 ## Risks
 
-- **eFuse bits cannot be erased.** `undo` works by adding newer entries, while space lasts (about 230 bytes on
-  the W69).
-- **Bytes 0x000–0x00F are loaded by hardware at power-on.** A wrong value there could stop the dongle
-  enumerating, after which it can never be read or written again. This is why the tool writes only values the
-  dongle has already run with.
-- **The direct-USB write path is new.** The path that has actually been used went through Realtek's driver in
-  its factory test mode on Linux.
-- These dongles cost about £8. Don't try this on something you can't afford to lose.
+- **eFuse bits cannot be erased.** `undo` works by adding newer entries, while space lasts.
+- **The bytes changed are read by the hardware at power-on.** A wrong value could stop the dongle enumerating,
+  after which it can never be read or written again. This is why every fix writes only values that a working
+  dongle is known to run with.
+- **A fix that is not confirmed for your chip is a test.** "Likely" rests on dumps from other dongles.
+- These dongles cost about £8–£30. Don't try this on something you can't afford to lose.
 
-## Reports wanted
+## Experiments
 
-See [Verified dongles](#verified-dongles) for what to send. Reports from **dongles that do not show a CD** are just as useful: comparing
-them would show which of the three bits is the real switch.
-
-### Other chips: read only
-
-`list`, `check` and `dump` also read these chips. `fix` and `undo` refuse them. On the RTL8832BU, `rtl-nocd experiment ax-boot`
-removed the CD on the one dongle it was tried on. For the others, nobody has confirmed which bits to change.
-To test a hypothesis on a dongle you accept losing, `rtl-nocd experiment` burns the suspected bytes. It is
-**EXPERIMENTAL and permanent**: read [docs/community-dumps.md](docs/community-dumps.md#experiments-rtl-nocd-experiment-permanent-may-brick) first.
-
-| Chip | Sold as | Identified by |
-|---|---|---|
-| RTL8192F | RTL8192FU | register 0x00FC (0x0D) |
-| RTL8852A / B / C, RTL8851B (Wi-Fi 6) | RTL8832AU / BU / CU, RTL8852BU, RTL8851BU | USB ID in Wi-Fi mode, or `--chip` |
-| RTL8922A (Wi-Fi 7) | RTL8912AU, RTL8922AU (`0bda:8912`) | USB ID in Wi-Fi mode, or `--chip` |
-| RTL8710B | RTL8188GU / RTL8710BU (`0bda:b711`) | USB ID in Wi-Fi mode, or `--chip` |
-
-In virtual-CD mode every dongle shows `0bda:1a2b`, so eject the CD first or give `--chip 8852b` (etc.). The reads
-follow the Linux drivers (rtw89, rtl8xxxu). On real hardware only the RTL8832BU read has been confirmed. On another Wi-Fi 6 or 7 chip
-the read may time out, because rtw89 powers the chip up before reading. It leaves no change behind. If that
-happens, send the driver's own dump instead: `check --file` reads rtw89 and rtl8xxxu dmesg eFuse dumps.
-
-What the dumps so far suggest is in [docs/community-dumps.md](docs/community-dumps.md). A dump from a dongle
-with **and** one without a CD, of the same chip, is the most useful thing to send.
+`rtl-nocd experiment` keeps the raw test burns that the fixes came from: `ax-boot` (now also part of `fix`) and
+`ax-late`, which is ruled out. They are documented in
+[docs/community-dumps.md](docs/community-dumps.md#experiments-rtl-nocd-experiment-permanent-may-brick).
+Use `fix` instead.
 
 ## Disclaimer
 
@@ -257,5 +289,5 @@ without any warranty, and you use it entirely at your own risk.
 
 ## License
 
-[GPL-2.0](LICENSE). The eFuse read and write sequence in `rtl_nocd/efuse.py` follows Realtek's halmac driver
-(`halmac_efuse_88xx.c`), which Realtek ships under GPL-2.0 in its Linux drivers.
+[GPL-2.0](LICENSE). The eFuse read and write sequences follow Realtek's drivers, which Realtek ships under
+GPL-2.0 in its Linux drivers (`halmac_efuse_88xx.c`, `mac_ax` `efuse.c`).

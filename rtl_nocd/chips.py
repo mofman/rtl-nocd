@@ -1,11 +1,12 @@
 """Chips the tool knows, and what it knows about each.
 
-Only chips with writable=True can be written (today: the RTL8821C). The others can be read and checked.
+Chips with writable=True have an eFuse writer (RTL8821C, the Wi-Fi 6 chips, the RTL8922A); what `fix` burns on each
+is chosen in strategies.py. The others can be read and checked.
 
 How a chip is identified (see cli.identify):
   * halmac-era chips (RTL8821C, RTL8192F): the low byte of register 0x00FC (REG_SYS_CFG2).
-  * rtw89 Wi-Fi 6 and Wi-Fi 7 chips and the RTL8710B: by USB product ID in Wi-Fi mode (as the Linux drivers do), or with
-    --chip. In virtual-CD mode every dongle shows 0bda:1a2b, so these need an eject first or --chip.
+  * rtw89 Wi-Fi 6 and Wi-Fi 7 chips and the RTL8710B: by USB product ID in Wi-Fi mode (as the Linux drivers do), by a
+    known re-branded vendor/product ID (VIDPID_CHIP), or with --chip. In virtual-CD mode every dongle shows 0bda:1a2b, so these need an eject first or --chip.
 """
 from dataclasses import dataclass, field
 
@@ -70,7 +71,7 @@ RTL8821C = Chip(
     writable=True, reg_id=0x09,
 )
 
-# Read only, apart from `experiment 00c`. The Comfast dump has chip data at 0x1EE-0x1FF; the same 96-byte tail as on
+# Read only (no writer). The Comfast dump has chip data at 0x1EE-0x1FF; the same 96-byte tail as on
 # the RTL8821C is kept clear.
 RTL8192F = Chip(
     key="8192f", name="RTL8192F (RTL8192FU)", family=HALMAC,
@@ -79,17 +80,15 @@ RTL8192F = Chip(
 )
 
 _AX_LEADS = (
-    "five power-on bits are set on every CD dongle seen: 0x042 BOOT_MODE, 0x070 RES_USB_MASS_STORAGE_DESC, "
-    "0x005 APFN_ONMAC, 0x0F5 AUTO_WLPON, 0x01C R_DIS_PRST. Clearing all five removed the CD on an RTL8832BU "
-    "(`experiment ax-boot`); not tried on the other Wi-Fi 6 chips",
-    "ruled out on an RTL8832BU: 0x48F back to FE did not remove the CD",
+    "ruled out: 0x48F back to FE did not remove the CD on an RTL8832BU, and a TP-Link TX10UB (RTL8851BU) has the CD "
+    "with that byte's bit 0x04 set",
 )
 
 
 def _ax(key, name, logical_size, mac_offset):
     # rtw89 chip_info: sec_ctrl_efuse_size 4, physical_efuse_size 1216; the parser stops 4 bytes before the end
     return Chip(key=key, name=name, family=AX, efuse_size=1216, protect_size=4, logical_size=logical_size,
-                mac_offset=mac_offset, phys_start=4, leads=_AX_LEADS)
+                mac_offset=mac_offset, phys_start=4, leads=_AX_LEADS, writable=True)
 
 
 RTL8852A = _ax("8852a", "RTL8852A (RTL8852AU / RTL8832AU)", 1536, 0x438)
@@ -102,8 +101,7 @@ RTL8851B = _ax("8851b", "RTL8851B (RTL8851BU / RTL8831BU)", 2048, 0x488)
 RTL8922A = Chip(
     key="8922a", name="RTL8922A (RTL8922AU / RTL8912AU)", family=BE,
     efuse_size=0x1300, protect_size=4, logical_size=0x70000, mac_offset=0x30078, phys_start=4,
-    leads=("an RTL8912AU holds the same five power-on values (0x005, 0x01C, 0x042, 0x070, 0x0F5) that kept the CD on "
-           "an RTL8832BU. Changing them is untested on this chip",),
+    writable=True,
 )
 
 # rtl8xxxu struct rtl8710bu_efuse: rtl_id 0x8195, MAC at 0x11A, VID/PID at 0x1C0. The one full dump has chip data
@@ -127,6 +125,12 @@ PID_CHIP = {
     **{p: "8851b" for p in (0xB831, 0xB851)},
     0x8912: "8922a",
     0xB711: "8710b",
+}
+
+# Re-branded dongles that burned their own (vendor, product) into the eFuse; see usbio.OEM.
+VIDPID_CHIP = {
+    (0x3625, 0x010B): "8851b",     # TP-Link TX10UB
+    (0x35BC, 0x0100): "8852b",     # TP-Link TX20U
 }
 
 # Logical offsets (8821C USB); kept for the 8821C code paths and tests.

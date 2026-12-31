@@ -3,9 +3,6 @@
 Used only by `rtl-nocd experiment`. Each writer copies the vendor driver for its chip, step for step, and puts back
 every register bit it changed (volatile registers only; nothing here can undo an eFuse write).
 
-* RTL8192F: Realtek rtl8192fu (BrightX/rtl8192fu), rtw_efuse.c efuse_OneByteWrite with rtl8192f_hal_init.c
-  Hal_EfusePowerSwitch(bWrite=TRUE). The SMIC branch of efuse_OneByteWrite never applies: read_chip_version_8192f
-  only knows UMC and TSMC.
 * rtw89 Wi-Fi 6 (8852A/B/C, 8851B): Realtek phl mac_ax efuse.c mac_write_efuse -> write_hw_efuse, with
   enable/disable_efuse_sw_pwr_cut_88xx(is_write=1) and cnv_efuse_state (morrownr/rtl8852bu-20250826,
   morrownr/rtl8852cu-20251113, fofajardo/rtl8851bu, lwfinger/rtl8852au for the 8852A differences).
@@ -19,7 +16,7 @@ every register bit it changed (volatile registers only; nothing here can undo an
 import time
 
 from .chips import Chip
-from .efuse import EfuseError, EfuseIO
+from .efuse import EfuseError
 from .readers import (B_AX_EF_ADDR_MASK, B_AX_EF_ADDR_SHIFT, B_AX_EF_CELL_SEL_MASK, B_AX_EF_RDY,
                       B_AX_ISO_EB2CORE, B_AX_PWC_EV2EF_B14, B_AX_PWC_EV2EF_B15, B_AX_SYSON_DIS_PMCR_AX_WRMSK,
                       B_BE_EF_ADDR_MASK, B_BE_EF_BURST, CHIP_VER_SHIFT, R_AX_EFUSE_CTRL, R_AX_EFUSE_CTRL_1,
@@ -28,64 +25,6 @@ from .readers import (B_AX_EF_ADDR_MASK, B_AX_EF_ADDR_SHIFT, B_AX_EF_CELL_SEL_MA
 
 POLL_TIMEOUT_S = 1.0
 UNLOCK_CODE = 0x69
-
-# ---------------------------------------------------------------------------------------------- RTL8192F
-
-REG_SYS_FUNC_EN = 0x0002
-FEN_ELDR = 1 << 12
-REG_SYS_CLKR = 0x0008
-LOADER_CLK_EN = 1 << 5
-ANA8M = 1 << 1
-REG_EFUSE_CTRL = 0x0030
-REG_EFUSE_TEST = 0x0034
-REG_EFUSE_ACCESS = 0x00CF
-VOLTAGE_V25 = 0x03
-
-
-class R8192fEfuseWriter:
-    def __init__(self, regs, chip: Chip):
-        self.r, self.chip = regs, chip
-        self.reader = EfuseIO(regs)
-
-    def preflight(self):
-        self.reader.preflight()            # LDO bit 0x0037[7] toggles and reads back; controller idle
-
-    def _power(self, on: bool):
-        r = self.r
-        if on:
-            r.write8(REG_EFUSE_ACCESS, UNLOCK_CODE)
-            v = r.read16(REG_SYS_FUNC_EN)
-            if not v & FEN_ELDR:
-                r.write16(REG_SYS_FUNC_EN, v | FEN_ELDR)
-            v = r.read16(REG_SYS_CLKR)
-            if not v & LOADER_CLK_EN or not v & ANA8M:
-                r.write16(REG_SYS_CLKR, v | LOADER_CLK_EN | ANA8M)
-            t = r.read8(REG_EFUSE_TEST + 3)
-            r.write8(REG_EFUSE_TEST + 3, ((t & 0x0F) | (VOLTAGE_V25 << 4)) | 0x80)
-        else:
-            r.write8(REG_EFUSE_ACCESS, 0x00)
-            r.write8(REG_EFUSE_TEST + 3, r.read8(REG_EFUSE_TEST + 3) & 0x7F)
-
-    def write_byte(self, offset: int, value: int) -> int:
-        """efuse_OneByteWrite, then read the byte back. Returns the value read back."""
-        r = self.r
-        self._power(True)
-        try:
-            v = r.read32(REG_EFUSE_CTRL)
-            v |= (1 << 21) | (1 << 31)
-            v &= ~0x3FFFF & 0xFFFFFFFF
-            v |= ((offset << 8) | value) & 0x3FFFF
-            r.write32(REG_EFUSE_CTRL, v)
-            time.sleep(0.001)
-            t0 = time.monotonic()
-            while r.read8(REG_EFUSE_CTRL + 3) & 0x80:
-                if time.monotonic() - t0 > POLL_TIMEOUT_S:
-                    raise EfuseError(f"eFuse program of 0x{offset:03X} timed out")
-                time.sleep(0.001)
-        finally:
-            self._power(False)
-        return self.reader.read(offset, 1)[0]
-
 
 # ---------------------------------------------------------------------------------------------- rtw89 / AX
 

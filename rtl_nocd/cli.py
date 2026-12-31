@@ -1,7 +1,8 @@
-"""rtl-nocd: check, and if it matches the known pattern, turn off the virtual CD of an RTL8821CU dongle.
+"""rtl-nocd: turn off the driver-free virtual CD of Realtek USB Wi-Fi dongles, permanently.
 
-Other Realtek chips (RTL8192F, RTL8710B/8188GU, Wi-Fi 6 RTL8851B/8852A/B/C,
-Wi-Fi 7 RTL8922A) can be read and checked, not written.
+`check` reads the eFuse and picks the fix for the chip (RTL8821C, Wi-Fi 6 RTL8852A/B/C and RTL8851B, Wi-Fi 7
+RTL8922A), saying how well it is proven. `fix` burns it; anything not yet confirmed on that chip needs --unproven.
+RTL8192F and RTL8710B/8188GU can be read only.
 """
 import argparse
 import datetime
@@ -13,10 +14,11 @@ import signal
 import sys
 
 from . import __version__
-from .chips import BE, BY_REG_ID, CHIPS, HALMAC, MAC_LEN, PID_CHIP, REG_SYS_CFG2, chip_name, resolve
-from .efuse import EfuseError, EfuseIO, apply_plan, decode, late_entries, plan_change, rewrites
-from . import dumpfiles
-from .patterns import ALREADY_FIXED, MATCH, detect
+from .chips import BE, BY_REG_ID, CHIPS, HALMAC, MAC_LEN, PID_CHIP, REG_SYS_CFG2, VIDPID_CHIP, chip_name, resolve
+from .efuse import EfuseError, EfuseIO, apply_plan, decode, late_entries, rewrites
+from . import dumpfiles, strategies
+from .patterns import ALREADY_FIXED, MATCH
+from .strategies import CONFIRMED
 
 EXIT_OK, EXIT_ERR, EXIT_STOP = 0, 1, 3
 
@@ -98,10 +100,11 @@ def load_file(path: str, chip_override=None) -> Snapshot:
 def open_device(args):
     from . import usbio
     pid = int(args.pid, 16) if args.pid else None
-    devs = usbio.find(pid=pid, address=args.device)
+    vid = int(args.vid, 16) if getattr(args, "vid", None) else None
+    devs = usbio.find(vid=vid, pid=pid, address=args.device)
     if not devs:
-        raise SystemExit("No known Realtek dongle found (0bda:1a2b, 0bda:c820, ...). "
-                         "Run `rtl-nocd list`, or give --pid.")
+        raise SystemExit("No known Realtek dongle found (0bda:1a2b, 0bda:c820, ...). Run `rtl-nocd list`, or give "
+                         "--vid/--pid (a re-branded dongle may use its maker's USB IDs; see `lsusb`).")
     if len(devs) > 1:
         raise SystemExit("More than one dongle found; pick one with --device BUS:ADDR:\n  " +
                          "\n  ".join(usbio.describe(d) for d in devs))
@@ -126,6 +129,8 @@ def identify(dev, regs, chip_override=None):
         return chip, reg_id
     if dev.idVendor == usbio.VID_REALTEK and dev.idProduct in PID_CHIP:
         return CHIPS[PID_CHIP[dev.idProduct]], reg_id
+    if (dev.idVendor, dev.idProduct) in VIDPID_CHIP:
+        return CHIPS[VIDPID_CHIP[(dev.idVendor, dev.idProduct)]], reg_id
     return None, reg_id
 
 
@@ -160,7 +165,7 @@ def get_snapshot(args) -> Snapshot:
 
 def cmd_list(args):
     from . import usbio
-    devs = usbio.find(pid=int(args.pid, 16) if args.pid else None)
+    devs = usbio.find(vid=int(args.vid, 16) if args.vid else None, pid=int(args.pid, 16) if args.pid else None)
     if not devs:
         print("No known Realtek dongle found.")
         return EXIT_OK
@@ -173,7 +178,7 @@ def cmd_list(args):
                 cd = regs.read8(0x0070) & 0x02
                 line += f"\n    chip: {chip.name}; CD flag (0x070 bit 1): {1 if cd else 0}"
             elif chip is not None:
-                line += f"\n    chip: {chip.name} (read only)"
+                line += f"\n    chip: {chip.name}" + ("" if chip.writable else " (read only)")
             else:
                 line += f"\n    chip: not identified (0x00FC = 0x{cid:02X}); eject the CD first, or use --chip"
         except Exception as e:
@@ -212,7 +217,7 @@ def report(s: Snapshot, keep_mac=False) -> dict:
                 phys[p] = 0x00
             logical[a] = 0x00
         out["mac_redacted"] = True
-    v = detect(s.dec, s.chip)
+    v = strategies.choose(s.dec, s.chip)
     rd = decode(bytes(phys), s.chip)          # decode the redacted copy, so no MAC leaks through the entries
     late = late_entries(rd)
     sig = s.chip.cd_signature
@@ -236,6 +241,7 @@ def report(s: Snapshot, keep_mac=False) -> dict:
         "decoded_clean": s.dec.clean, "decode_error": s.dec.error,
         "used": s.dec.end, "free": s.dec.free(s.chip),
         "verdict": v.status, "reason": v.reason,
+        "fix_strategy": v.name or None, "fix_confidence": v.confidence or None,
         "changed_after_first_programming": [
             {"addr": f"0x{r.addr:03X}", "cd_signature_byte": r.addr in sig,
              "first": steps(r)[0], "later": steps(r)[1:]} for r in rewrites(rd)],
@@ -276,7 +282,7 @@ def print_check(s: Snapshot):
     print(f"eFuse:   {len(d.entries)} entries, {d.end} bytes used, {d.free(s.chip)} free"
           + ("" if d.clean else f"  ** does not decode cleanly: {d.error}"))
     print(f"Block 0x000-0x00F: {hexs(d.logical[0:8])}  {hexs(d.logical[8:16])}")
-    v = detect(d, s.chip)
+    v = strategies.choose(d, s.chip)
     rw = rewrites(d)
     if rw:
         print("Changed after first programming (later eFuse entries override earlier ones):")
@@ -287,8 +293,13 @@ def print_check(s: Snapshot):
     else:
         print("Changed after first programming: nothing (every byte was written once)")
     print(f"Verdict: {v.status}: {v.reason}")
-    for lead in s.chip.leads:
-        print(f"Lead (unconfirmed): {lead}")
+    if v.name:
+        print(f"Fix:     {v.name}, {v.confidence.upper()}: {v.evidence}")
+    for n in v.notes if v.name else ():
+        print(f"  note: {n}")
+    if not v.name:
+        for lead in s.chip.leads:
+            print(f"Lead (unconfirmed): {lead}")
     return v
 
 
@@ -307,63 +318,126 @@ def cmd_check(args):
     if not s.chip.writable:
         print("This chip is supported for reading only. Please send `rtl-nocd dump -o report.json` to the project,"
               " saying whether the dongle shows a CD.")
-    elif v.status == MATCH:
-        p = plan_change(s.dec, s.chip, v.fix)
-        print(f"`rtl-nocd fix` would burn {p.describe()}")
-    elif v.status == ALREADY_FIXED:
-        p = plan_change(s.dec, s.chip, v.undo)
+    elif v.name and v.status == MATCH:
+        p = strategies.plan(s.dec, s.chip, v.fix)
+        flag = "" if v.confidence == CONFIRMED else " --unproven"
+        print(f"`rtl-nocd fix{flag}` would burn {p.describe()}")
+    elif v.name and v.status == ALREADY_FIXED:
+        p = strategies.plan(s.dec, s.chip, v.undo)
         print(f"The CD is off. `rtl-nocd undo` would burn {p.describe()} to bring it back.")
     else:
         print("Nothing to burn. If this dongle shows a CD, please send `rtl-nocd dump -o report.json`.")
     return EXIT_OK
 
 
+UNPROVEN_WARNING = """\
+*** NOT YET PROVEN ON THIS CHIP ({confidence}) ***  {evidence}.
+eFuse bits can never be erased. The dongle may stop working, or stop showing up on USB at all, permanently.
+Go ahead only with a dongle you are prepared to lose, and please report the result either way."""
+
+
+def backup(s: Snapshot, backup_dir: str) -> str:
+    mac = mac_of(s.dec.logical, s.chip)
+    os.makedirs(backup_dir, exist_ok=True)
+    tag = hashlib.sha256(mac.encode()).hexdigest()[:8]
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(backup_dir, f"rtl-nocd-{tag}-{stamp}.json")
+    with open(path, "w") as f:
+        json.dump(report(s, keep_mac=True), f, indent=2)
+    return path
+
+
+def write_plan(w, plan, per_entry: bool) -> bool:
+    """Burn plan with writer w, checking each piece before the next. Ctrl-C is ignored meanwhile, as a half-written
+    entry is worse than none. False (after telling the user what to do) if anything failed."""
+    fail = "Do NOT unplug. Run `rtl-nocd dump --keep-mac -o after.json` and report it."
+    old_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        if per_entry:
+            start = plan.start
+            for hdr, words in plan.entries:
+                data = hdr + bytes(x for _, b0, b1 in words for x in (b0, b1))
+                got = w.write_bytes(start, data)
+                print(f"  0x{start:03X} <- {hexs(data)}  read back {hexs(got)}")
+                if got != data:
+                    print(f"FAILED: the bytes do not read back as written. Stopped. {fail}")
+                    return False
+                start += len(data)
+        else:
+            for k, b in enumerate(plan.data):
+                addr = plan.start + k
+                got = w.write_byte(addr, b)
+                print(f"  0x{addr:03X} <- {b:02X}  read back {got:02X}")
+                if got != b:
+                    print(f"FAILED: 0x{addr:03X} reads back {got:02X}, wanted {b:02X}. Stopped. {fail}")
+                    return False
+    except Exception as e:
+        print(f"FAILED during the write: {e}")
+        print(fail)
+        return False
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+    return True
+
+
 def cmd_burn(args, direction):
-    from . import usbio
+    from . import readers, usbio, writers
     if args.file and not args.dry_run:
         raise SystemExit("--file works only with --dry-run")
     dev = None if args.file else open_device(args)
     if dev is not None and dev.idProduct == usbio.CD_PID and not args.dry_run:
         raise SystemExit("The dongle is in virtual CD mode (0bda:1a2b). Eject the CD first so it comes back as "
                          "Wi-Fi (Finder/Explorer eject, or `eject` on Linux), then run this again.")
-    if dev is not None and usbio.kernel_driver_active(dev):
-        if args.dry_run:
-            print("Note: a kernel driver is bound to the dongle; a real burn will detach it first.")
-        else:
-            print("Detaching the Linux kernel driver from the dongle for the burn.")
-            usbio.detach_kernel_drivers(dev)
-    s = load_file(args.file) if args.file else read_snapshot(dev, with_regs=False)
-    v = print_check(s)
-    if v is None:
+    if args.file:
+        s = load_file(args.file, args.chip)
+    else:
+        chip, _ = identify(dev, usbio.UsbRegs(dev), args.chip)
+        # The RTL8821C is written with no driver attached. The Wi-Fi 6/7 chips must stay powered by theirs.
+        if chip is not None and chip.family == HALMAC and usbio.kernel_driver_active(dev):
+            if args.dry_run:
+                print("Note: a kernel driver is bound to the dongle; a real burn will detach it first.")
+            else:
+                print("Detaching the Linux kernel driver from the dongle for the burn.")
+                usbio.detach_kernel_drivers(dev)
+        s = read_snapshot(dev, with_regs=False, chip_override=args.chip)
+    st = print_check(s)
+    if st is None:
         return EXIT_STOP
     chip, d = s.chip, s.dec
-    if not chip.writable or chip.family != HALMAC or s.chip_id != chip.reg_id:
+    if not chip.writable or (chip.family == HALMAC and s.chip_id != chip.reg_id):
         print(f"STOP: {chip.name} is supported for reading only. Nothing written.")
         return EXIT_STOP
 
     if direction == "fix":
-        if v.status == ALREADY_FIXED:
+        if st.status == ALREADY_FIXED:
             print("Already fixed; nothing to do.")
             return EXIT_OK
-        if v.status != MATCH:
-            print("STOP: the known pattern is not there, so there is nothing this tool can safely burn.")
+        if st.status != MATCH or not st.name:
+            print("STOP: no known fix applies to this eFuse, so there is nothing this tool can safely burn.")
             return EXIT_STOP
-        changes = v.fix
+        changes = st.fix
     else:
-        if v.status == MATCH:
+        if st.status == MATCH:
             print("The CD is already on; nothing to undo.")
             return EXIT_OK
-        if v.status != ALREADY_FIXED:
+        if st.status != ALREADY_FIXED or not st.name:
             print("STOP: `undo` only reverses a fix that is visible in this eFuse's history.")
             return EXIT_STOP
-        changes = v.undo
+        changes = st.undo
 
     # Guards
-    p = plan_change(d, chip, changes)
+    try:
+        p = strategies.plan(d, chip, changes)
+    except EfuseError as e:
+        print(f"STOP: {e}")
+        return EXIT_STOP
     touched = {a for _, words in p.entries for a, _, _ in words}
-    allowed = {a & ~1 for a in chip.cd_signature}
+    allowed = {a & ~1 for a in st.addrs}
     if not touched or not touched <= allowed:
-        print(f"STOP: the plan touches words {sorted(touched)} outside the signature words {sorted(allowed)}.")
+        print(f"STOP: the plan touches words {sorted(touched)} outside the strategy's words {sorted(allowed)}.")
+        return EXIT_STOP
+    if len(s.phys) < chip.efuse_size:
+        print(f"STOP: the physical map is {len(s.phys)} bytes, expected {chip.efuse_size}.")
         return EXIT_STOP
     if any(b != 0xFF for b in s.phys[p.start:p.start + len(p.data)]):
         print("STOP: the space after the last entry is not blank.")
@@ -375,64 +449,59 @@ def cmd_burn(args, direction):
     expect = bytearray(d.logical)
     for a, val in changes.items():
         expect[a] = val
-    if not after.clean or after.logical != expect:
+    if not after.clean or after.logical != expect or len(after.entries) != len(d.entries) + len(p.entries):
         print("STOP: simulating the burn does not give exactly the intended logical map.")
         return EXIT_STOP
 
+    proven = st.confidence == CONFIRMED
     print()
-    print(f"Plan ({direction}): " + ", ".join(f"0x{a:03X} {d.logical[a]:02X} -> {val:02X}" for a, val in changes.items()))
+    print(f"Plan ({direction}, {st.name}): "
+          + ", ".join(f"0x{a:03X} {d.logical[a]:02X} -> {val:02X}" for a, val in sorted(changes.items())))
     print(f"Burn {p.describe()}")
-    print(f"Block 0x000-0x00F after: {hexs(after.logical[0:8])}  {hexs(after.logical[8:16])}")
+    if chip.family == HALMAC:
+        print(f"Block 0x000-0x00F after: {hexs(after.logical[0:8])}  {hexs(after.logical[8:16])}")
     print(f"Free after: {after.free(chip)} bytes")
+    if not proven and not args.unproven:
+        print(f"This fix is {st.confidence.upper()} on {chip.name}, not confirmed. To try it on a dongle you accept "
+              "losing, add --unproven, and please report the result.")
+        if not args.dry_run:
+            print("STOP: nothing written.")
+            return EXIT_STOP
     if args.dry_run:
         print("Dry run: nothing was written.")
         return EXIT_OK
 
-    # Backup, preflight, confirmation
-    from .usbio import UsbRegs
-    io = EfuseIO(UsbRegs(dev))
-    mac = mac_of(d.logical, chip)
-    os.makedirs(args.backup_dir, exist_ok=True)
-    tag = hashlib.sha256(mac.encode()).hexdigest()[:8]
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bpath = os.path.join(args.backup_dir, f"rtl-nocd-{tag}-{stamp}.json")
-    with open(bpath, "w") as f:
-        json.dump(report(s, keep_mac=True), f, indent=2)
-    print(f"Backup of the full eFuse (with MAC) written to {bpath}")
+    regs = usbio.UsbRegs(dev)
+    if chip.family == HALMAC:
+        w, per_entry = EfuseIO(regs), False
+    elif chip.family == BE:
+        w, per_entry = writers.BeEfuseWriter(regs, chip), True
+    else:
+        w, per_entry = writers.AxEfuseWriter(regs, chip), True
+    print(f"Backup of the full eFuse (with MAC) written to {backup(s, args.backup_dir)}")
     try:
-        io.preflight()
+        w.preflight()
     except EfuseError as e:
         print(f"STOP: preflight failed: {e}")
         return EXIT_STOP
-    print("Preflight OK (eFuse controller idle, programming LDO responds).")
+    print("Preflight OK.")
 
-    code = "BURN-" + mac.replace(":", "")[-4:]
+    mac = mac_of(d.logical, chip)
     print()
-    print("This PERMANENTLY writes the dongle's eFuse. It cannot be erased. This direct-USB write path is")
-    print("EXPERIMENTAL (the original fix went through Realtek's driver). Keep the dongle plugged in until done.")
+    if proven:
+        code = "BURN-" + mac.replace(":", "")[-4:]
+        print("This PERMANENTLY writes the dongle's eFuse. It cannot be erased. Keep the dongle plugged in until done.")
+    else:
+        code = "EXPERIMENT-" + mac.replace(":", "")[-4:]
+        print(UNPROVEN_WARNING.format(confidence=st.confidence, evidence=st.evidence))
     if input(f"Type {code} to go ahead: ").strip() != code:
         print("Not confirmed; nothing written.")
         return EXIT_STOP
 
-    old_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)  # a half-written entry is worse than none
-    try:
-        for k, b in enumerate(p.data):
-            addr = p.start + k
-            try:
-                got = io.write_byte(addr, b)
-            except Exception as e:
-                print(f"FAILED writing physical 0x{addr:03X}: {e}")
-                print("Do NOT unplug. Run `rtl-nocd dump --keep-mac -o after.json` and report it.")
-                return EXIT_ERR
-            print(f"  0x{addr:03X} <- {b:02X}  read back {got:02X}")
-            if got != b:
-                print(f"FAILED: 0x{addr:03X} reads back {got:02X}, wanted {b:02X}. Stopped.")
-                print("Do NOT unplug. Run `rtl-nocd dump --keep-mac -o after.json` and report it.")
-                return EXIT_ERR
-    finally:
-        signal.signal(signal.SIGINT, old_sigint)
-
-    final = decode(io.read(0, chip.efuse_size), chip)
+    if not write_plan(w, p, per_entry):
+        return EXIT_ERR
+    reader = w if chip.family == HALMAC else readers.reader_for(regs, chip)
+    final = decode(reader.read(0, chip.efuse_size), chip)
     if not final.clean or final.logical != expect:
         print("RESULT: the eFuse does NOT read back as planned. Do not unplug; run "
               "`rtl-nocd dump --keep-mac -o after.json` and report it.")
@@ -440,6 +509,8 @@ def cmd_burn(args, direction):
     print("RESULT: written and read back OK.")
     print("Unplug the dongle, wait a few seconds, plug it in again, and run `rtl-nocd list`:")
     print("it should now come up as " + ("Wi-Fi (not 0bda:1a2b)." if direction == "fix" else "the virtual CD again."))
+    if not proven:
+        print("Please report the result (CD or Wi-Fi, and whether Wi-Fi works), with `rtl-nocd dump -o after.json`.")
     return EXIT_OK
 
 
@@ -459,21 +530,12 @@ def cmd_experiment(args):
         s = load_file(args.file, args.chip)
     else:
         regs = usbio.UsbRegs(dev)
-        chip, _ = identify(dev, regs, args.chip)
-        if chip is not None and chip.family == HALMAC and usbio.kernel_driver_active(dev):
-            if args.dry_run:
-                print("Note: a kernel driver is bound to the dongle; a real burn will detach it first.")
-            else:
-                print("Detaching the Linux kernel driver from the dongle for the burn.")
-                usbio.detach_kernel_drivers(dev)
+        identify(dev, regs, args.chip)
         s = read_snapshot(dev, with_regs=False, chip_override=args.chip)
     v = print_check(s)
     if v is None:
         return EXIT_STOP
     chip = s.chip
-    if chip.family == HALMAC and s.chip_id != chip.reg_id:
-        print("STOP: this chip must identify itself by register (0x00FC) for this experiment.")
-        return EXIT_STOP
     try:
         p = experiments.propose(args.name, s.phys, s.dec, chip, undo=args.undo)
     except experiments.Stop as e:
@@ -489,27 +551,14 @@ def cmd_experiment(args):
     if args.dry_run:
         print("Dry run: nothing was written.")
         return EXIT_OK
-    if dev.idProduct == usbio.CD_PID and chip.family == HALMAC:
-        print("STOP: the dongle is in virtual CD mode (0bda:1a2b). Eject the CD first, then run this again.")
-        return EXIT_STOP
 
     regs = usbio.UsbRegs(dev)
-    if chip.key == "8821c":
-        w = EfuseIO(regs)
-    elif chip.key == "8192f":
-        w = writers.R8192fEfuseWriter(regs, chip)
-    elif chip.family == BE:
+    if chip.family == BE:
         w = writers.BeEfuseWriter(regs, chip)
     else:
         w = writers.AxEfuseWriter(regs, chip)
     mac = mac_of(s.dec.logical, chip)
-    os.makedirs(args.backup_dir, exist_ok=True)
-    tag = hashlib.sha256(mac.encode()).hexdigest()[:8]
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bpath = os.path.join(args.backup_dir, f"rtl-nocd-{tag}-{stamp}.json")
-    with open(bpath, "w") as f:
-        json.dump(report(s, keep_mac=True), f, indent=2)
-    print(f"Backup of the full eFuse (with MAC) written to {bpath}")
+    print(f"Backup of the full eFuse (with MAC) written to {backup(s, args.backup_dir)}")
     try:
         w.preflight()
     except EfuseError as e:
@@ -523,34 +572,8 @@ def cmd_experiment(args):
         print("Not confirmed; nothing written.")
         return EXIT_STOP
 
-    old_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        if hasattr(w, "write_bytes"):
-            start = p.plan.start
-            for hdr, words in p.plan.entries:       # one entry at a time, each verified before the next
-                data = hdr + bytes(x for _, b0, b1 in words for x in (b0, b1))
-                got = w.write_bytes(start, data)
-                print(f"  0x{start:03X} <- {hexs(data)}  read back {hexs(got)}")
-                if got != data:
-                    print("FAILED: the bytes do not read back as written. Stopped. Do NOT unplug; run "
-                          "`rtl-nocd dump --keep-mac -o after.json` and report it.")
-                    return EXIT_ERR
-                start += len(data)
-        else:
-            for k, b in enumerate(p.plan.data):
-                addr = p.plan.start + k
-                got = w.write_byte(addr, b)
-                print(f"  0x{addr:03X} <- {b:02X}  read back {got:02X}")
-                if got != b:
-                    print(f"FAILED: 0x{addr:03X} reads back {got:02X}, wanted {b:02X}. Stopped. Do NOT unplug; run "
-                          "`rtl-nocd dump --keep-mac -o after.json` and report it.")
-                    return EXIT_ERR
-    except Exception as e:
-        print(f"FAILED during the write: {e}")
-        print("Do NOT unplug. Run `rtl-nocd dump --keep-mac -o after.json` and report it.")
+    if not write_plan(w, p.plan, per_entry=True):
         return EXIT_ERR
-    finally:
-        signal.signal(signal.SIGINT, old_sigint)
 
     final = decode(readers.reader_for(regs, chip).read(0, chip.efuse_size), chip)
     if not final.clean or final.logical != p.after.logical:
@@ -570,6 +593,8 @@ def main(argv=None):
 
     def dev_opts(p, file_ok=True):
         p.add_argument("--device", metavar="BUS:ADDR", help="pick one dongle when several are plugged in")
+        p.add_argument("--vid", metavar="HEX", help="USB vendor ID, for a dongle with its maker's own IDs (any product "
+                                                    "of that vendor unless --pid is given)")
         p.add_argument("--pid", metavar="HEX", help="USB product ID, if your dongle uses one not in the list")
         if file_ok:
             p.add_argument("--file", "-f", help="work offline from a `dump` JSON, a driver realraw dump, or an "
@@ -595,12 +620,15 @@ def main(argv=None):
                     ("undo", "turn the virtual CD back on (PERMANENT eFuse write)")):
         p = sub.add_parser(name, help=h)
         dev_opts(p)
+        chip_opt(p)
         p.add_argument("--dry-run", action="store_true", help="show what would be burned; write nothing")
+        p.add_argument("--unproven", action="store_true",
+                       help="allow a fix not yet confirmed on this chip (`check` says which); may brick the dongle")
         p.add_argument("--backup-dir", default="rtl-nocd-backups", help="where to save the eFuse backup")
 
     from .experiments import EXPERIMENTS
     p = sub.add_parser("experiment", help="EXPERIMENTAL eFuse test burns (PERMANENT, may brick)",
-                       description="00c: RTL8821C/RTL8192F 0x00C 12 -> 10.  ax-late: Wi-Fi 6 0x48F "
+                       description="ax-late: Wi-Fi 6 0x48F "
                                    "(8852A: 0x471) back to FE; ruled out on RTL8832BU.  ax-boot: RTL8832BU/8852BU, five "
                                    "power-on bytes to the no-CD values (RTL8912AU/8922AU too: never tried there). See docs/community-dumps.md.")
     p.add_argument("name", choices=sorted(EXPERIMENTS))

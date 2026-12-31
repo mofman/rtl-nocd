@@ -3,8 +3,6 @@
 Each experiment changes only the bytes listed here, and refuses to run unless the dongle's current eFuse is
 exactly in the state the experiment was designed from.
 
-  00c      RTL8821C / RTL8192F: 0x00C 12 -> 10 (clear bit 0x02). The RTL8192FU (Comfast CF-826F) shows this bit
-           as its only late patch; on the RTL8821C W69 it was one of three bits cleared together.
   ax-boot  RTL8852B: set the five power-on bytes that differ between a CD and a no-CD RTL8832BU to the
            no-CD dongle's values (see AX_BOOT). WORKED on an RTL8832BU (13 December 2026: CD gone, Wi-Fi works).
            Which of the five is the switch is not known; a subset has never been tried.
@@ -14,11 +12,14 @@ exactly in the state the experiment was designed from.
            read back correctly, Wi-Fi still works, CD still there), so refused on the RTL8852B except to --undo.
 
 --undo sets the bytes back, while eFuse space lasts.
+
+`rtl-nocd fix` now chooses ax-boot by itself on every Wi-Fi 6/7 chip (strategies.py), with a confidence level for
+each; these experiments are kept for the record.
 """
 from dataclasses import dataclass, field
 
-from .chips import AX, BE, HALMAC, Chip
-from .efuse import Decoded, EfuseError, Plan, apply_plan, decode, plan_change, rtw89_header
+from .chips import AX, BE, Chip
+from .efuse import Decoded, Plan, apply_plan, decode, rtw89_header
 
 
 @dataclass
@@ -46,7 +47,6 @@ def late_addr(chip: Chip) -> int:
 
 
 EXPERIMENTS = {
-    "00c": ("8821c", "8192f"),
     "ax-late": ("8852a", "8852b", "8852c", "8851b"),
     "ax-boot": ("8852b", "8922a"),
 }
@@ -99,19 +99,6 @@ def target(name: str, dec: Decoded, chip: Chip, undo=False):
                          "copied from the machine code of Realtek's Windows driver")
         return changes, notes
     notes = []
-    if name == "00c":
-        a = 0x00C
-        cur, hist = dec.logical[a], _distinct(dec, a)
-        if not undo:
-            if cur != 0x12:
-                raise Stop(f"0x00C is {cur:02X}, not 12; this experiment is only for dongles in that state")
-            if 0x10 not in hist:
-                notes.append("0x00C has never been 10 on this dongle: the target value comes from other dongles "
-                             "(W69 factory value, Comfast's first value), not from this one's history")
-            return {a: 0x10}, notes
-        if cur != 0x10 or 0x12 not in hist:
-            raise Stop("nothing to undo: 0x00C is not 10 after having been 12")
-        return {a: 0x12}, notes
     a = late_addr(chip)
     cur, hist = dec.logical[a], _distinct(dec, a)
     if dec.logical[a - 1] != 0xC1:
@@ -160,13 +147,6 @@ def propose(name: str, phys: bytes, dec: Decoded, chip: Chip, undo=False) -> Pro
         if any(e.header[0] >> 4 != 0x3 for e in dec.entries):
             raise Stop("an existing entry has a header not of the 0x3_ form Realtek's writer uses; not touching it")
         plan = plan_ax(dec, chip, changes)
-    elif chip.family == HALMAC:
-        # the RTL8192F has no published MP mask; this experiment writes only word 0x00C, which the 8821C mask allows
-        unmasked = Chip(**{**chip.__dict__, "mp_mask": bytes([0xFF] * 32)}) if not chip.mp_mask else chip
-        try:
-            plan = plan_change(dec, unmasked, changes)
-        except EfuseError as e:
-            raise Stop(str(e))
     else:
         raise Stop(f"no writer for {chip.name}")
     words = {a for _, ws in plan.entries for a, _, _ in ws}

@@ -43,6 +43,13 @@ KNOWN.update({
 })
 CD_PID = 0x1A2B
 
+# Dongles whose maker burned its own USB IDs into the eFuse (rtw89 logical 0x480-0x483), so they do not show 0bda.
+# (vendor, product) -> description; the chip for each is in chips.VIDPID_CHIP.
+OEM = {
+    (0x3625, 0x010B): "TP-Link TX10UB (RTL8851BU) Wi-Fi 6",
+    (0x35BC, 0x0100): "TP-Link TX20U (RTL8852BU) Wi-Fi 6",
+}
+
 
 class UsbError(Exception):
     pass
@@ -57,24 +64,37 @@ def _backend():
         return None
 
 
-def find(vid=VID_REALTEK, pid=None, address=None):
-    """Realtek devices with known (or the given) product IDs. address is 'bus:addr'."""
+def find(vid=None, pid=None, address=None):
+    """Known dongles: Realtek (0bda) with a known product ID, or a known re-branded ID (OEM).
+    vid: only that vendor, any product unless pid is given. pid alone: that Realtek product ID.
+    address is 'bus:addr'."""
     if usb is None:
         raise UsbError("pyusb is not installed: pip install pyusb libusb-package")
     try:
-        devs = list(usb.core.find(find_all=True, idVendor=vid, backend=_backend()))
+        devs = list(usb.core.find(find_all=True, backend=_backend()))
     except usb.core.NoBackendError:
         raise UsbError("no libusb backend found: pip install libusb-package (or install libusb)")
     out = []
     for d in devs:
-        if pid is not None and d.idProduct != pid:
-            continue
-        if pid is None and d.idProduct not in KNOWN:
+        v, p = d.idVendor, d.idProduct
+        if vid is not None:
+            ok = v == vid and (pid is None or p == pid)
+        elif pid is not None:
+            ok = v == VID_REALTEK and p == pid
+        else:
+            ok = (v == VID_REALTEK and p in KNOWN) or (v, p) in OEM
+        if not ok:
             continue
         if address and f"{d.bus}:{d.address}" != address:
             continue
         out.append(d)
     return out
+
+
+def label(dev) -> str:
+    if dev.idVendor == VID_REALTEK:
+        return KNOWN.get(dev.idProduct, "")
+    return OEM.get((dev.idVendor, dev.idProduct), "")
 
 
 def describe(dev) -> str:
@@ -83,7 +103,7 @@ def describe(dev) -> str:
     except Exception:
         prod = ""
     return (f"{dev.idVendor:04x}:{dev.idProduct:04x} bus {dev.bus} addr {dev.address} "
-            f"{KNOWN.get(dev.idProduct, '')} {('(' + prod + ')') if prod else ''}").rstrip()
+            f"{label(dev)} {('(' + prod + ')') if prod else ''}").rstrip()
 
 
 class UsbRegs:
@@ -150,7 +170,7 @@ def _hint(e) -> str:
     s = str(e).lower()
     if "access" in s or "permission" in s or getattr(e, "errno", None) == 13:
         if sys.platform.startswith("linux"):
-            return " (run with sudo, or add a udev rule for 0bda)"
+            return " (run with sudo, or add a udev rule for the dongle's USB vendor ID)"
         if sys.platform == "win32":
             return " (install the WinUSB driver for this device with Zadig)"
         return " (try sudo)"
