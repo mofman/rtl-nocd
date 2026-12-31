@@ -52,21 +52,39 @@ CD on to the values that dongles without a CD hold:
 
 How sure we are depends on the chip, and on the dongle's own history:
 
-- **confirmed:** the fix removed the CD on a real dongle with this chip. `fix` burns it.
-- **likely:** strong evidence from dumps, but never burned on this chip. `fix` needs `--unproven`.
-- **untested:** the change, or this tool's way of writing it, has never been used on this chip. `fix` needs
+- ✅ **confirmed:** the fix removed the CD on a real dongle with this chip. `fix` burns it.
+- 🟡 **likely:** strong evidence from dumps, but never burned on this chip. `fix` needs `--unproven`.
+- 🧪 **untested:** the change, or this tool's way of writing it, has never been used on this chip. `fix` needs
   `--unproven`.
+- 🔒 **read only:** `check` and `dump` work; no fix yet.
+
+### 📶 Wi-Fi 5
 
 | Chip | Sold as | Fix | Confidence | What it burns | Evidence |
 |---|---|---|---|---|---|
-| RTL8821C (Wi-Fi 5) | RTL8821CU, RTL8811CU | `ac-boot` | **confirmed** if the CD was a late patch; likely if set at the factory | 0x006, 0x008, 0x00C to `21 6E 10` | W69: several dongles fixed with `rtl-nocd fix`. Two factory no-CD dongles hold the same values |
-| RTL8852B | RTL8832BU, RTL8852BU | `ax-boot` | **confirmed** | five power-on bytes (0x005, 0x01C, 0x042, 0x070, 0x0F5) to the no-CD values | Unbranded AX1800: CD gone, Wi-Fi works. Values from the no-CD Brostrend AX4L |
-| RTL8852A | RTL8832AU, RTL8852AU | `ax-boot` | likely | the same, but 0x01C stays `40` (its no-CD value on this chip) | The no-CD EDUP AX1696 runs with these four values and with 0x01C as it is |
-| RTL8852C | RTL8832CU, RTL8852CU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8832CU dongles seen; no no-CD one seen |
-| RTL8851B | RTL8851BU, RTL8831BU | `ax-boot` | likely | the five bytes | Same CD values as the RTL8832BU on both RTL8851BU dongles seen; no no-CD one seen |
-| RTL8922A (Wi-Fi 7) | RTL8912AU, RTL8922AU | `ax-boot` | untested | the five bytes | Same CD values; this tool's Wi-Fi 7 write path has never run on a real chip |
-| RTL8192F | RTL8192FU | none | read only | | One dongle seen: a late patch of one bit; no writer |
-| RTL8710B | RTL8188GU, RTL8710BU | none | read only | | One dongle seen, no pattern found yet |
+| RTL8821C | RTL8821CU, RTL8811CU | `ac-boot` | ✅ confirmed if the CD was a late patch<br>🟡 likely if set at the factory | 0x006, 0x008, 0x00C to `21 6E 10` | W69: several dongles fixed with `rtl-nocd fix`. Two factory no-CD dongles hold the same values |
+
+### 📶 Wi-Fi 6
+
+| Chip | Sold as | Fix | Confidence | What it burns | Evidence |
+|---|---|---|---|---|---|
+| RTL8852B | RTL8832BU, RTL8852BU | `ax-boot` | ✅ confirmed | five power-on bytes (0x005, 0x01C, 0x042, 0x070, 0x0F5) to the no-CD values | Unbranded AX1800: CD gone, Wi-Fi works. Values from the no-CD Brostrend AX4L |
+| RTL8852A | RTL8832AU, RTL8852AU | `ax-boot` | 🟡 likely | the same, but 0x01C stays `40` (its no-CD value on this chip) | The no-CD EDUP AX1696 runs with these four values and with 0x01C as it is |
+| RTL8852C | RTL8832CU, RTL8852CU | `ax-boot` | 🟡 likely | the five bytes | Same CD values as the RTL8832BU on both RTL8832CU dongles seen; no no-CD one seen |
+| RTL8851B | RTL8851BU, RTL8831BU | `ax-boot` | 🟡 likely | the five bytes | Same CD values as the RTL8832BU on both RTL8851BU dongles seen; no no-CD one seen |
+
+### 📶 Wi-Fi 7
+
+| Chip | Sold as | Fix | Confidence | What it burns | Evidence |
+|---|---|---|---|---|---|
+| RTL8922A | RTL8912AU, RTL8922AU | `ax-boot` | 🧪 untested | the five bytes | Same CD values; this tool's Wi-Fi 7 write path has never run on a real chip |
+
+### 📶 Wi-Fi 4
+
+| Chip | Sold as | Fix | Confidence | What it burns | Evidence |
+|---|---|---|---|---|---|
+| RTL8192F | RTL8192FU | none | 🔒 read only | | One dongle seen: a late patch of one bit; no writer |
+| RTL8710B | RTL8188GU, RTL8710BU | none | 🔒 read only | | One dongle seen, no pattern found yet |
 
 A fix moves up to **confirmed** when someone reports that it worked on a real dongle. If you try an `--unproven`
 fix, please report the result whichever way it went.
@@ -77,26 +95,46 @@ Every dongle whose eFuse has been read. The verdict and fix columns are what `ch
 of that dongle today. The table is generated from `community-dumps/` by `tools/dump_table.py`, and the tests
 fail if it is out of date. Details are in [docs/community-dumps.md](docs/community-dumps.md).
 
+💿 sold with a CD · 🚫 sold without · ❓ not stated &nbsp;&nbsp; 🔧 CD found, fix available · ✅ already fixed ·
+⚪ no CD pattern · ❔ unknown
+
 <!-- dumps-table:start -->
+### 📶 Wi-Fi 5
+
 | Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
 |---|---|---|---|---|---|---|
-| JAPOO W69 (board YH-3) | RTL8821CU/RTL8811CU | `0bda:c820` | yes | ALREADY-FIXED | `ac-boot` (confirmed) | **Fixed** on several dongles with `rtl-nocd fix`: starts as Wi-Fi |
-| Tenda U9 | RTL8821CU/RTL8811CU | `0bda:c811` | yes | MATCH | `ac-boot` (likely) |  |
-| Unbranded RTL8821CU | RTL8821CU/RTL8811CU | `0bda:c820` | no | NO-PATCH | nothing to do |  |
-| Unbranded 600M | RTL8821CU/RTL8811CU | `0bda:c811` | no | NO-PATCH | nothing to do |  |
-| Comfast CF-826F | RTL8192FU | `0bda:f192` | yes | UNKNOWN | none known | Late patch 0x00C 10 -> 12; no writer for this chip |
-| Unbranded "WiFi4 free driver" | RTL8188GU/RTL8710BU | `0bda:b711` | yes | UNKNOWN | none known |  |
-| Tenda U18 | RTL8852AU/RTL8832AU |  | yes | MATCH | `ax-boot` (likely) |  |
-| EDUP EP-AX1696 | RTL8852AU/RTL8832AU | `0bda:8832` | no | NO-PATCH | nothing to do |  |
-| Unbranded AX1800 | RTL8852BU/RTL8832BU | `0bda:b832` | yes | ALREADY-FIXED | `ax-boot` (confirmed) | **Fixed** 2026-12-13 (`experiment ax-boot`): starts as Wi-Fi, Wi-Fi works |
-| TP-Link TX20U | RTL8852BU/RTL8832BU | `35bc:0100` | yes | MATCH | `ax-boot` (confirmed) | Own USB IDs: found by default, or `--vid` |
-| Brostrend AX4L | RTL8852BU/RTL8832BU |  | no | NO-PATCH | nothing to do | Source of the ax-boot values |
-| Brostrend AX8 | RTL8852CU/RTL8832CU |  | yes | MATCH | `ax-boot` (likely) |  |
-| Unbranded WiFi 6E AX5400 | RTL8852CU/RTL8832CU | `0bda:c832` | yes | MATCH | `ax-boot` (likely) |  |
-| Unbranded RTL8851BU | RTL8851BU/RTL8831BU |  | yes | MATCH | `ax-boot` (likely) |  |
-| TP-Link TX10UB | RTL8851BU/RTL8831BU | `3625:010b` | yes | MATCH | `ax-boot` (likely) | Own USB IDs: found by default, or `--vid` |
-| EDUP EP-BE1703S | RTL8922AU/RTL8912AU | `0bda:8912` | yes | MATCH | `ax-boot` (untested) |  |
-| Unbranded RTL8912AU | RTL8922AU/RTL8912AU |  | ? | MATCH | `ax-boot` (untested) |  |
+| JAPOO W69 (board YH-3) | RTL8821CU/RTL8811CU | `0bda:c820` | 💿 yes | ✅ ALREADY-FIXED | `ac-boot` ✅ confirmed | **Fixed** on several dongles with `rtl-nocd fix`: starts as Wi-Fi |
+| Tenda U9 | RTL8821CU/RTL8811CU | `0bda:c811` | 💿 yes | 🔧 MATCH | `ac-boot` 🟡 likely |  |
+| Unbranded RTL8821CU | RTL8821CU/RTL8811CU | `0bda:c820` | 🚫 no | ⚪ NO-PATCH | nothing to do |  |
+| Unbranded 600M | RTL8821CU/RTL8811CU | `0bda:c811` | 🚫 no | ⚪ NO-PATCH | nothing to do |  |
+
+### 📶 Wi-Fi 6
+
+| Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
+|---|---|---|---|---|---|---|
+| Tenda U18 | RTL8852AU/RTL8832AU |  | 💿 yes | 🔧 MATCH | `ax-boot` 🟡 likely |  |
+| EDUP EP-AX1696 | RTL8852AU/RTL8832AU | `0bda:8832` | 🚫 no | ⚪ NO-PATCH | nothing to do |  |
+| Unbranded AX1800 | RTL8852BU/RTL8832BU | `0bda:b832` | 💿 yes | ✅ ALREADY-FIXED | `ax-boot` ✅ confirmed | **Fixed** 2026-12-13 (`experiment ax-boot`): starts as Wi-Fi, Wi-Fi works |
+| TP-Link TX20U | RTL8852BU/RTL8832BU | `35bc:0100` | 💿 yes | 🔧 MATCH | `ax-boot` ✅ confirmed | Own USB IDs: found by default, or `--vid` |
+| Brostrend AX4L | RTL8852BU/RTL8832BU |  | 🚫 no | ⚪ NO-PATCH | nothing to do | Source of the ax-boot values |
+| Brostrend AX8 | RTL8852CU/RTL8832CU |  | 💿 yes | 🔧 MATCH | `ax-boot` 🟡 likely |  |
+| Unbranded WiFi 6E AX5400 | RTL8852CU/RTL8832CU | `0bda:c832` | 💿 yes | 🔧 MATCH | `ax-boot` 🟡 likely |  |
+| Unbranded RTL8851BU | RTL8851BU/RTL8831BU |  | 💿 yes | 🔧 MATCH | `ax-boot` 🟡 likely |  |
+| TP-Link TX10UB | RTL8851BU/RTL8831BU | `3625:010b` | 💿 yes | 🔧 MATCH | `ax-boot` 🟡 likely | Own USB IDs: found by default, or `--vid` |
+
+### 📶 Wi-Fi 7
+
+| Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
+|---|---|---|---|---|---|---|
+| EDUP EP-BE1703S | RTL8922AU/RTL8912AU | `0bda:8912` | 💿 yes | 🔧 MATCH | `ax-boot` 🧪 untested |  |
+| Unbranded RTL8912AU | RTL8922AU/RTL8912AU |  | ❓ | 🔧 MATCH | `ax-boot` 🧪 untested |  |
+
+### 📶 Wi-Fi 4
+
+| Dongle | Chip | USB ID (Wi-Fi) | CD when bought | Verdict (latest dump) | Fix chosen | Result / note |
+|---|---|---|---|---|---|---|
+| Comfast CF-826F | RTL8192FU | `0bda:f192` | 💿 yes | ❔ UNKNOWN | 🔒 none known | Late patch 0x00C 10 -> 12; no writer for this chip |
+| Unbranded "WiFi4 free driver" | RTL8188GU/RTL8710BU | `0bda:b711` | 💿 yes | ❔ UNKNOWN | 🔒 none known |  |
 <!-- dumps-table:end -->
 
 To add a dongle, open an issue with:
